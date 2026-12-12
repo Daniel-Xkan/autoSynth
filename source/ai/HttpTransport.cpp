@@ -31,7 +31,7 @@ public:
 
         const int abortId = cancel.addAbortCallback ([&stream] { stream.cancel(); });
         const auto start = juce::Time::getMillisecondCounterHiRes();
-        const bool connected = stream.connect (nullptr);
+        const bool connected = ! cancel.isCancelled() && stream.connect (nullptr);  // re-check: cancel may race the registration
         if (connected)
         {
             r.status = stream.getStatusCode();

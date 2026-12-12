@@ -45,14 +45,13 @@ bool isRetryable (ErrorKind k)
 void CancellationToken::cancel()
 {
     cancelled = true;
-    std::vector<std::function<void()>> toRun;
     {
+        // Run under the lock: removeAbortCallback() then cannot return while a callback is
+        // still using the object it aborts (e.g. a stream about to be destroyed).
         std::lock_guard<std::mutex> g (lock);
         for (auto& c : callbacks)
-            toRun.push_back (c.second);
+            c.second();
     }
-    for (auto& fn : toRun)
-        fn();
     wake.signal();
 }
 
