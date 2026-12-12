@@ -16,6 +16,8 @@ struct AiSettings
 {
     ProviderConfig provider;  // apiKey is never persisted
     int maxToolRounds = 12;
+    bool listen = false;    // listen-and-refine loop on by default
+    int listenRounds = 3;   // refinement rounds per request (0..10)
 
     // ~/Library/Application Support/autoSynth/ai-settings.json
     static juce::File defaultFile();

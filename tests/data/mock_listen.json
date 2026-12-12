@@ -1,0 +1,35 @@
+{
+  "description": "Scripted model for the listen-and-refine harness test: a bright draft, then three refinement rounds that close the gaps to tests/data/listen_reference_preset.json (rendered to a WAV as the reference clip).",
+  "responses": [
+    {
+      "content": [
+        { "type": "text", "text": "Starting from a bright saw." },
+        { "type": "tool_use", "id": "toolu_01", "name": "set_parameters", "input": { "values": { "osc1_position": 0.66, "filter1_cutoff": 8000, "env1_attack": 0.005 } } }
+      ],
+      "stop_reason": "tool_use"
+    },
+    { "content": [ { "type": "text", "text": "Draft: a bright saw." } ], "stop_reason": "end_turn" },
+    {
+      "content": [ { "type": "tool_use", "id": "toolu_02", "name": "set_parameters", "input": { "values": { "filter1_cutoff": 3000, "env1_attack": 0.04 } } } ],
+      "stop_reason": "tool_use"
+    },
+    { "content": [ { "type": "text", "text": "Darker, softer attack." } ], "stop_reason": "end_turn" },
+    {
+      "content": [
+        { "type": "tool_use", "id": "toolu_03", "name": "analyze_sound", "input": { "patch": "proposed" } },
+        { "type": "tool_use", "id": "toolu_04", "name": "set_parameters", "input": { "values": { "filter1_cutoff": 1200, "env1_attack": 0.09 } } }
+      ],
+      "stop_reason": "tool_use"
+    },
+    { "content": [ { "type": "text", "text": "Darker still." } ], "stop_reason": "end_turn" },
+    {
+      "content": [ { "type": "tool_use", "id": "toolu_05", "name": "set_parameters", "input": { "values": { "filter1_cutoff": 600, "env1_attack": 0.15 } } } ],
+      "stop_reason": "tool_use"
+    },
+    {
+      "content": [ { "type": "text", "text": "A dark saw with a soft attack, matched to the reference." } ],
+      "stop_reason": "end_turn",
+      "usage": { "input_tokens": 2400, "output_tokens": 60 }
+    }
+  ]
+}

@@ -62,6 +62,12 @@ The Catch2 suite (`tests/`) covers:
   concurrently; a scripted mock-provider round trip from prompt to rendered audio, including a
   refinement turn; and an end-to-end `autosynth_ai` run with the mock (`ai_harness_mock_*`).
 
+- **AI listening** (`AiListenTests.cpp`): the `analyze_sound` tool; the listen-and-refine loop stops
+  at its round limit, ends early when the model is satisfied, and can be cancelled (after a render,
+  mid-request, or stopped while keeping the proposal); with a reference clip the gaps shrink every
+  round and the user still gets one proposal against the pre-loop patch. The harness runs the same
+  with a rendered reference clip (`ai_harness_mock_listen`).
+
 pluginval (strictness 10) passes on the VST3 and AU, and `auval -v aumu Asy1 Atsy` passes once
 the component is installed. CI (`.github/workflows/ci.yml`) builds, runs the tests, checks the
 parameter JSON is current and runs pluginval on the VST3.
@@ -90,6 +96,8 @@ build/autosynth_ai --set-key                                  # or: export ANTHR
 build/autosynth_ai "a dark Reese bass" "more grit" --note 36  # writes ai-out/*.json, *.wav, *.log.json
 scripts/run_sound_prompts.sh                                  # 30 listening-check prompts
 build/autosynth_ai --provider mock "warm wobble bass"         # offline, no key
+build/autosynth_ai --listen "a soft warm pad"                 # the model hears its draft and refines it
+build/autosynth_ai --reference clip.wav "make it sound like this"  # close the gaps to a reference clip
 ```
 
 ## The parameter list (single source of truth)

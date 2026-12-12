@@ -7,8 +7,10 @@
 #include "ai/AiAgent.h"
 #include "ai/AiSettings.h"
 #include "ai/MockProvider.h"
+#include "ai/listen/AnalysisListener.h"
 #include "render/OfflineRender.h"
 
+#include <cmath>
 #include <iostream>
 #include <readpassphrase.h>
 #include <unistd.h>
@@ -33,7 +35,10 @@ options:
   --presets DIR            preset folder offered to load_preset (default: ./presets if found)
   --out DIR                output folder (default ai-out)
   --name NAME              output file stem (default: derived from the prompt)
-  --note N --hold S --tail S   test note (default 60, 1.5 s, 1.5 s)
+  --note N --hold S --tail S   test note (default 60, 1.5 s, 1.5 s); also the listening note
+  --listen                 listen and refine: the model hears its proposal and may adjust it
+  --listen-rounds N        refinement rounds per prompt (default 3, or the settings file)
+  --reference CLIP.wav     reference clip to match (implies --listen); the model gets the gaps
   --only NAME[,NAME...]    batch: run only these entries
   --no-render              skip the WAV
   --verbose                print tool calls
@@ -48,6 +53,7 @@ struct Options
     juce::String batchFile, mockScript, basePreset, presetsDir, name, only;
     juce::File outDir;
     render::NoteSettings note;
+    juce::String reference;
     bool render = true, verbose = false;
     AiSettings settings = AiSettings::load();
 };
@@ -103,6 +109,58 @@ struct SoundJob
     render::NoteSettings note;
 };
 
+juce::String roundName (int round) { return round == 0 ? juce::String ("draft") : "round " + juce::String (round); }
+
+// One line per render of the listen loop, so convergence is visible in the terminal.
+void printListenRound (const ListenRound& r)
+{
+    const auto& h = r.hearing;
+    std::cout << "  [listen " << roundName (r.round) << "] ";
+    if (! h.ok)
+    {
+        std::cout << "render failed: " << h.error << "\n";
+        return;
+    }
+    if (r.round > 0)
+        std::cout << r.changedParameters << " parameter(s) changed | ";
+    auto num = [&] (const char* id, const char* unit) -> juce::String
+    {
+        const auto v = h.measurements.getProperty (id, {});
+        if (v.isVoid())
+            return "n/a";
+        const double d = v;
+        auto t = juce::String (d, std::abs (d) >= 100.0 ? 0 : 3);
+        if (t.containsChar ('.'))
+            t = t.trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
+        return t + unit;
+    };
+    std::cout << h.summary << " | " << num ("loudness_lufs", " LUFS") << ", centroid " << num ("centroid_hz", " Hz") << ", attack "
+              << num ("attack_s", " s") << ", release " << num ("release_s", " s") << ", width " << num ("width", "") << "\n";
+    if (h.gapScore >= 0.0)
+    {
+        std::cout << "      gap score " << juce::String (h.gapScore, 2) << ", " << h.significantGaps << " significant";
+        for (int i = 0; i < juce::jmin (3, h.gapHints.size()); ++i)
+            std::cout << (i == 0 ? ": " : "; ") << h.gapHints[i];
+        std::cout << "\n";
+    }
+}
+
+juce::var listenRoundToVar (const ListenRound& r)
+{
+    const auto& h = r.hearing;
+    auto v = makeObject ({ { "round", r.round }, { "stage", roundName (r.round) }, { "changed_parameters", r.changedParameters },
+                           { "ok", h.ok }, { "summary", h.summary }, { "measurements", h.measurements } });
+    if (! h.ok)
+        v.getDynamicObject()->setProperty ("error", h.error);
+    if (h.gapScore >= 0.0)
+    {
+        v.getDynamicObject()->setProperty ("gap_score", std::round (h.gapScore * 1000.0) / 1000.0);
+        v.getDynamicObject()->setProperty ("significant_gaps", h.significantGaps);
+        v.getDynamicObject()->setProperty ("gaps", h.gaps);
+    }
+    return v;
+}
+
 // Runs one sound: all prompts in one conversation, applying each proposal. Returns false on error.
 bool runJob (const Options& o, const SoundJob& job, const PresetLibrary& presets)
 {
@@ -130,6 +188,28 @@ bool runJob (const Options& o, const SoundJob& job, const PresetLibrary& presets
     // Results come straight back from the worker thread; this thread just waits.
     AiSession session (std::move (provider), target, &presets, [] (std::function<void()> fn) { fn(); });
     session.agent().maxToolRounds = o.settings.maxToolRounds;
+
+    const bool listening = o.settings.listen || o.reference.isNotEmpty();
+    if (listening)
+    {
+        session.setListener (std::make_unique<AnalysisListener>());
+        auto& ls = session.listenSettings();
+        ls.enabled = true;
+        ls.maxRounds = o.settings.listenRounds;
+        ls.note = { job.note.note, 100, job.note.holdSeconds, job.note.tailSeconds };
+        if (o.reference.isNotEmpty())
+        {
+            const auto clip = juce::File::getCurrentWorkingDirectory().getChildFile (o.reference);
+            if (! session.setReferenceAudio (clip, error))
+            {
+                std::cerr << "reference: " << error << "\n";
+                return false;
+            }
+            std::cout << "reference: " << clip.getFileName() << " ("
+                      << session.agent().listener()->referenceForModel().getProperty ("summary", "").toString() << ")\n";
+        }
+        session.agent().onListenRound = [] (const ListenRound& r) { printListenRound (r); };
+    }
 
     juce::Array<juce::var> turns;
     Usage total;
@@ -182,6 +262,15 @@ bool runJob (const Options& o, const SoundJob& job, const PresetLibrary& presets
         std::cout << "  " << proposal.changes.size() << " change(s), " << result.requests << " request(s), "
                   << juce::String (seconds, 1) << " s, tokens in/out " << result.usage.inputTokens << "/" << result.usage.outputTokens
                   << " (cache read " << result.usage.cacheReadTokens << ")\n";
+        if (listening)
+        {
+            juce::Array<juce::var> rounds;
+            for (const auto& r : result.listenRounds)
+                rounds.add (listenRoundToVar (r));
+            turn.getDynamicObject()->setProperty ("listen", makeObject ({ { "rounds", rounds }, { "end", result.listenEnd } }));
+            std::cout << "  listening ended: " << result.listenEnd << " after " << juce::jmax (0, (int) result.listenRounds.size() - 1)
+                      << " refinement round(s)\n";
+        }
         turn.getDynamicObject()->setProperty ("text", result.text);
         turn.getDynamicObject()->setProperty ("proposal", proposal.toVar());
         turns.add (turn);
@@ -195,6 +284,9 @@ bool runJob (const Options& o, const SoundJob& job, const PresetLibrary& presets
 
     auto log = makeObject ({ { "name", job.name }, { "provider", providerName }, { "model", o.settings.provider.model },
                              { "ok", ok }, { "turns", turns },
+                             { "listening", listening ? makeObject ({ { "max_rounds", o.settings.listenRounds },
+                                                                      { "reference", o.reference.isNotEmpty() ? juce::var (juce::File (o.reference).getFileName()) : juce::var() } })
+                                                      : juce::var() },
                              { "total_usage", makeObject ({ { "input_tokens", total.inputTokens }, { "output_tokens", total.outputTokens },
                                                             { "cache_read_tokens", total.cacheReadTokens } }) } });
 
@@ -315,6 +407,9 @@ int main (int argc, char** argv)
         else if (a == "--batch")       o.batchFile = next();
         else if (a == "--only")        o.only = next();
         else if (a == "--no-render")   o.render = false;
+        else if (a == "--listen")      o.settings.listen = true;
+        else if (a == "--listen-rounds") o.settings.listenRounds = juce::jlimit (0, 10, next().getIntValue());
+        else if (a == "--reference")   o.reference = next();
         else if (a == "--verbose")     o.verbose = true;
         else if (a.startsWith ("--"))
         {
