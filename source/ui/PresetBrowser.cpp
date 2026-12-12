@@ -306,7 +306,7 @@ void PresetBrowser::paint (juce::Graphics& g)
     }
     g.setColour (t.muted);
     g.setFont (fonts::barlow (12.0f));
-    g.drawText ("Searches names and descriptions", searchHint.withTrimmedRight (24), juce::Justification::centredRight, false);
+    g.drawText ("Searches names, descriptions and authors", searchHint.withTrimmedRight (24), juce::Justification::centredRight, false);
 
     // Filters.
     {

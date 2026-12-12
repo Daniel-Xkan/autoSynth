@@ -71,6 +71,30 @@ level graph on its own thread with a separate processor instance.
 - **Voices and glide** (mode, polyphony, voice priority, glide time, slope, per-octave, always): click Voices or Glide in the header for a pop-over.
 - **Oversampling**: header menu. **Distortion mode**: Distortion panel.
 
+## Batch 2: effects order, filters, favourites, MIDI learn, scope
+- **FX tab strip** lists the effects in chain order. Drag a tab sideways to move the effect; an ink
+  marker shows where it lands, and the release writes every `fxorder_*` position in one undo step.
+  New panels: Flanger and Filter FX (its *Type* menu has every filter type).
+- **Filters** have six slots: Cutoff, Reso, Blend, Drive, Key, Mix. With *Notch Spread* the Blend
+  slot becomes Spread (octaves). The filter curve draws the blended response.
+- **Preset browser**: a star column (click to toggle a favourite; kept in `favourites.txt` in the
+  user preset folder), *Show: Favourites* in the side bar, and "by author" in the detail line. The
+  save dialog has an author field (remembered; the search covers authors).
+- **MIDI learn**: right-click any knob, menu or switch: *MIDI learn* (the value reads "Learn CC"
+  until a controller moves; *Cancel MIDI learn* stops), *Forget MIDI (CC n)*. Host and device MIDI
+  only: the on-screen keyboard's events are merged after the learn pass. The audio thread writes
+  the value and queues the parameter in a lock-free FIFO; the editor timer tells the host, so
+  automation recording sees CC moves only while the editor is open. The map is saved in the plugin
+  state (`"midi_map": {"filter1_cutoff": 74}`), not in presets.
+- **Scope** (switch at the bottom of the FX band, saved in the plugin state): the audio thread
+  pushes a mono sum into a lock-free FIFO (8192 samples, dropped when full, only while enabled);
+  the panel reads it at 30 Hz while visible and draws about 20 ms of waveform from a rising zero
+  crossing and a 4096-point Hann FFT spectrum (20 Hz-20 kHz, -84..0 dB, 3 dB per frame fall-back).
+- Known limits: a global distortion moved after another effect runs at the host rate (no
+  oversampling); Per Voice distortion always comes first.
+- Screenshots: `main-batch2`, `main-filterfx`, `preset-browser-favourites` in
+  `docs/design/screenshots/`.
+
 ## Reference audio and listening (phase 4)
 *Reference audio* in the chat input picks a `.wav` for the AI to match
 (`AiSession::setReferenceAudio`; the session owns an `AnalysisListener`). While a clip is loaded

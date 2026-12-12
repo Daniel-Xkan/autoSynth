@@ -175,10 +175,19 @@ prompt ─▶ AiSession (worker thread) ─▶ AiAgent loop ─▶ LlmProvider (
 | `analyze_sound` | Renders a test note of the `proposed` (default) or `current` patch and returns the measurements; with a reference clip, also the gaps to close. Offered only when a listener is attached |
 
 The system prompt carries a compact catalogue of every parameter (id, range, unit, mid-point of
-skewed ranges, default, description; repeated descriptions such as osc2/osc3 point to osc1),
-built from the same `ParamSpec` list that writes `params/parameters.json` — a test checks the
-committed JSON produces the identical prompt. It is about 24 KB (~6k tokens) and is marked for
-prompt caching together with the tool list.
+skewed ranges, default, description). A section that repeats another one exactly (osc2/osc3,
+env2-4, lfo2-4, filter2, ...) collapses to one line, "osc2_*: same parameters as Oscillator 1 with
+osc2_ for osc1_", plus the defaults that differ; a choice list already printed is referenced as
+"options as filter1_type". It is built from the same `ParamSpec` list that writes
+`params/parameters.json` — a test checks the committed JSON produces the identical prompt. It is
+about 27 KB (~6.8k tokens; it was 30 KB before the flanger, Filter FX and effect order were added
+and the repeated sections collapsed) and is marked for prompt caching together with the tool
+list (about 3 KB).
+
+The effect order is ordinary parameters (`fxorder_dist` ... `fxorder_reverb`, a position 1-9 per
+effect), so the model reorders with `set_parameters`; the catalogue describes them in one line.
+`get_patch` adds `"effect_order": "Reverb > Flanger > ..."` only when the order is not the
+default.
 
 ### Listening
 
