@@ -31,7 +31,7 @@ Per Voice) sits in the Distortion panel. `oversampling` is the 1x / 2x / 4x menu
 readout in the header. `UiTests` checks that every parameter has exactly one control.
 
 ## On-screen keyboard
-A keyboard strip (C2 to C7) along the bottom lets you play without MIDI hardware. It is shown by
+A keyboard strip covering the whole piano (A0 to C8, 88 keys) along the bottom lets you play without MIDI hardware. It is shown by
 default in the standalone app and hidden by default in a plugin; **Keys** in the header toggles
 it, the window grows or shrinks by the strip (width kept), and the choice is saved in the plugin
 state (an `"editor": { "keyboard": true }` object next to the preset in the state JSON; preset
@@ -40,7 +40,7 @@ files never carry it).
 - Mouse: click or drag across keys. Pressed keys are ink; nothing else changes colour.
 - Computer keys, while the editor has focus: `A W S E D F T G Y H U J K O L P ;` play from the
   base note up (A = C4 at start, W E T Y U are the black keys, as in JUCE); **Z** / **X** shift an
-  octave (C2 to C6). The keys the computer reaches are underlined on the keyboard. Keys with Cmd,
+  octave (C1 to C7). The keys the computer reaches are underlined on the keyboard. Keys with Cmd,
   Ctrl or Alt are left alone. A focused text field (chat input, preset search, API key) keeps its
   keys: it consumes them before they reach the editor, and the editor also checks for a focused
   text field. Notes stop when their key is released, also if the release lands elsewhere.

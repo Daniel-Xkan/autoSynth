@@ -21,8 +21,8 @@ namespace autosynth::ui
 class KeysPanel final : public juce::Component
 {
 public:
-    static constexpr int lowestNote = 36, highestNote = 96;  // C2..C7, 36 white keys
-    static constexpr int minOctave = 3, maxOctave = 7;       // base note C2..C6 for the computer keys
+    static constexpr int lowestNote = 21, highestNote = 108;  // the whole piano, A0..C8: 52 white keys
+    static constexpr int minOctave = 2, maxOctave = 8;        // base note C1..C7 for the computer keys
     static constexpr int labelWidth = 160;
 
     explicit KeysPanel (UiContext& ctx);
