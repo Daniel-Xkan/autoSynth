@@ -206,12 +206,15 @@ void EditorRoot::timerCallback()
         else
             keysPanel->releaseUpKeys();
     }
-    // With the keyboard shown, the editor takes focus when it first appears so keys play at once.
-    if (! initialFocusDone && isShowing())
+    // With the keyboard shown, the editor takes focus whenever its window is active and nothing
+    // inside it has focus (at launch, or after the window itself took it), so keys play at once.
+    if (keysShown() && isShowing())
     {
-        initialFocusDone = true;
-        if (keysShown() && juce::Component::getCurrentlyFocusedComponent() == nullptr)
-            grabKeyboardFocus();
+        auto* focused = juce::Component::getCurrentlyFocusedComponent();
+        const bool focusOutside = focused == nullptr || (focused != this && ! isParentOf (focused) && focused->isParentOf (this));
+        if (focusOutside)
+            if (auto* peer = getPeer(); peer != nullptr && peer->isFocused())
+                grabKeyboardFocus();
     }
     if (++cpuTick >= 15)  // CPU readout twice a second
     {

@@ -71,7 +71,6 @@ private:
     std::unique_ptr<MainPage> mainPage;
     std::unique_ptr<ChatPanel> chatPanel;
     std::unique_ptr<KeysPanel> keysPanel;
-    bool initialFocusDone = false;
     std::unique_ptr<juce::Component> overlayComp;
     Overlay current = Overlay::None;
     int cpuTick = 0;
