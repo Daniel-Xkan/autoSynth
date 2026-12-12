@@ -112,16 +112,16 @@ std::vector<double> sliceStarts (const AudioSource& src, const SliceSettings& s)
 
     if (s.slicing == Slicing::PitchDetected && s.periodSamples > 1.0)
     {
-        // Move each start to the nearest upward zero crossing within half a period (keeps the
+        // Move each start to the nearest upward zero crossing (within one period) (keeps the
         // cycles in phase from frame to frame, so the table does not flicker as it morphs).
-        const int half = (int) (s.periodSamples * 0.5);
+        const int reach = (int) std::ceil (s.periodSamples);
         for (auto& st : starts)
         {
             const int c = (int) st;
             int best = -1;
-            for (int d = 0; d <= half && best < 0; ++d)
+            for (int d = 0; d <= reach && best < 0; ++d)
                 for (int cand : { c + d, c - d })
-                    if (cand > start && cand + (int) len < end && at (src, cand - 1) < 0.0f && at (src, cand) >= 0.0f)
+                    if (cand > start && cand + (int) len <= end && at (src, cand - 1) < 0.0f && at (src, cand) >= 0.0f)
                     {
                         best = cand;
                         break;

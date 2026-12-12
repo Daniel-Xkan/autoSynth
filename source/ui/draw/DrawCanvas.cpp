@@ -21,7 +21,10 @@ void DrawCanvas::setSamples (const std::vector<float>& s)
         return;
     data = s;
     if (currentTool == Tool::Curve && ! stroking)
+    {
         curveModel = draw::fitCurve (data);
+        activeHandle = curveModel.numSegments() / 2;
+    }
     repaint();
 }
 
@@ -32,7 +35,8 @@ void DrawCanvas::setTool (Tool t)
     currentTool = t;
     if (t == Tool::Curve)
         curveModel = draw::fitCurve (data);
-    hoverPoint = hoverHandle = activeHandle = -1;
+    hoverPoint = hoverHandle = -1;
+    activeHandle = curveModel.numSegments() / 2;
     repaint();
 }
 
@@ -200,6 +204,13 @@ void DrawCanvas::mouseMove (const juce::MouseEvent& e)
     const float dy = kPointHit / juce::jmax (1.0f, (float) getHeight() * kFill * 0.5f) * 0.5f * (range.max - range.min);
     const int hp = curveModel.nearestPoint (raw.x, raw.y, dx, dy);
     const int hh = hp < 0 ? curveModel.nearestHandle (raw.x, raw.y, dx, dy) : -1;
+    // The handle shown follows the segment under the mouse.
+    for (int k = 0; k < curveModel.numSegments(); ++k)
+        if (raw.x >= curveModel.points[(size_t) k].x && raw.x <= curveModel.points[(size_t) k + 1].x && k != activeHandle && hh < 0)
+        {
+            activeHandle = k;
+            repaint();
+        }
     if (hp != hoverPoint || hh != hoverHandle)
     {
         hoverPoint = hp;
@@ -289,20 +300,17 @@ void DrawCanvas::paint (juce::Graphics& g)
     if (currentTool != Tool::Curve)
         return;
 
-    // Bend handles (blue): the active one larger, with a line to its segment's start point.
-    for (int k = 0; k < curveModel.numSegments(); ++k)
+    // The bend handle (blue) of the segment under the mouse (or the last one used), with a line
+    // from the segment's start point. Every segment has one; it appears on hover.
+    const int shown = dragHandle >= 0 ? dragHandle : activeHandle;
+    if (shown >= 0 && shown < curveModel.numSegments())
     {
-        const auto h = curveModel.handle (k);
+        const auto h = curveModel.handle (shown);
         const auto hp = toScreen (h.x, h.y);
+        const auto a = curveModel.points[(size_t) shown];
         g.setColour (t.blue);
-        if (k == activeHandle || k == dragHandle)
-        {
-            const auto a = curveModel.points[(size_t) k];
-            g.drawLine (juce::Line<float> (toScreen (a.x, a.y), hp), 1.0f);
-            g.fillEllipse (hp.x - 4.0f, hp.y - 4.0f, 8.0f, 8.0f);
-        }
-        else
-            g.drawEllipse (hp.x - 3.0f, hp.y - 3.0f, 6.0f, 6.0f, 1.0f);
+        g.drawLine (juce::Line<float> (toScreen (a.x, a.y), hp), 1.0f);
+        g.fillEllipse (hp.x - 4.0f, hp.y - 4.0f, 8.0f, 8.0f);
     }
     // Points: 9 px squares, paper fill, ink outline.
     for (int i = 0; i < (int) curveModel.points.size(); ++i)

@@ -169,7 +169,7 @@ void mirror (Frame& f)
 {
     const int n = (int) f.size(), h = n / 2;
     for (int i = 0; i < h; ++i)
-        f[(size_t) (h + i)] = -f[(size_t) (h - 1 - i)];
+        f[(size_t) (h + i)] = f[(size_t) (h - 1 - i)];
 }
 
 void smooth (Frame& f, int cutoffPartial)

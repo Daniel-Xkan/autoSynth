@@ -105,7 +105,7 @@ private:
     // A swapped-out table fades out over kTableFadeSeconds (live wavetable editing must not click).
     // While it fades the next pending table waits. The audio thread publishes the tables it may
     // still read, so the message thread never frees one of them.
-    static constexpr float kTableFadeSeconds = 0.012f;
+    static constexpr float kTableFadeSeconds = 0.02f;
     std::array<const UserWavetable*, kNumOscillators> fadingTables {};          // audio thread only
     std::array<int, kNumOscillators> fadeRemaining {}, fadeLength {};           // audio thread only
     std::array<std::atomic<const UserWavetable*>, kNumOscillators * 2> tablesInUse {};

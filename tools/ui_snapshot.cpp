@@ -12,6 +12,7 @@
 #include "preset/Preset.h"
 #include "ui/EditorRoot.h"
 #include "ui/EditorSession.h"
+#include "wavetable/FrameDsp.h"
 
 #include <iostream>
 
@@ -242,6 +243,68 @@ int main (int argc, char** argv)
         session.discard();
         session.clearReferenceAudio();
         tmp.deleteRecursively();
+
+        // The wavetable editor (docs/design/wavetable-editor): a 64-frame table that turns from a
+        // stacked saw into a hollow square, frame 12 current and 12 to 20 selected, in each mode.
+        {
+            WavetableData table;
+            table.name = "Saw Stack, edited";
+            table.description = "Bright stacked saw that thins to a hollow square as position rises.";
+            table.numFrames = 64;
+            for (int f = 0; f < 64; ++f)
+            {
+                const float m = (float) f / 63.0f;
+                wt::Partials p;
+                for (int k = 1; k <= 128; ++k)
+                {
+                    const float saw = 1.0f / (float) k, square = k % 2 ? 1.0f / (float) k : 0.0f;
+                    p.level[(size_t) k - 1] = (saw * (1.0f - m) + square * m) * (k > 40 ? 0.4f : 1.0f);
+                    p.phase[(size_t) k - 1] = k % 2 ? 0.0f : (k % 4 == 0 ? 0.5f : -0.5f) * (k < 20 ? 1.0f : 0.2f);
+                }
+                auto frame = wt::synthesise (p);
+                wt::smooth (frame, 96);
+                wt::normalize (frame, 0.9f);
+                table.samples.insert (table.samples.end(), frame.begin(), frame.end());
+            }
+            proc.setUserWavetable (0, table);
+            proc.setParameterValue ("osc1_wavetable", (float) (choices::wavetables().size() - 1));
+            proc.setParameterValue ("osc1_position", 11.0f / 63.0f);
+            root.openWavetableEditor (0);
+            if (auto* we = root.wavetableEditor())
+            {
+                auto& doc = we->document();
+                doc.setCurrent (11);
+                doc.selectRange (11, 19);
+                snap ("wavetable-draw");
+                we->setMode (ui::WavetableEditor::Mode::Harmonics);
+                snap ("wavetable-harmonics");
+                // A sung "ah" at C3 (2.4 s, 48 kHz, mono), made here: three formants over a buzz.
+                wt::AudioSource src;
+                src.name = "vowel_ah_C3.wav";
+                src.sampleRate = 48000.0;
+                src.mono.resize ((size_t) (2.4 * 48000.0));
+                for (size_t i = 0; i < src.mono.size(); ++i)
+                {
+                    const double t = (double) i / 48000.0;
+                    double v = 0.0;
+                    for (int k = 1; k <= 30; ++k)
+                    {
+                        const double fk = 130.81 * k;
+                        const double env = std::exp (-std::pow ((fk - 800.0) / 200.0, 2.0)) + 0.5 * std::exp (-std::pow ((fk - 1150.0) / 200.0, 2.0))
+                                           + 0.25 * std::exp (-std::pow ((fk - 2900.0) / 300.0, 2.0)) + 0.6 / k;
+                        v += env * std::sin (2.0 * 3.14159265358979 * fk * t);
+                    }
+                    const double amp = std::min (1.0, t / 0.15) * std::min (1.0, (2.4 - t) / 0.4) * (0.8 + 0.2 * std::sin (2.0 * 3.14159 * 5.0 * t));
+                    src.mono[i] = (float) (0.25 * amp * v);
+                }
+                we->audioView().setSource (std::move (src));
+                we->setMode (ui::WavetableEditor::Mode::Audio);
+                snap ("wavetable-audio");
+                we->cancel();
+            }
+            pump ([] { return false; }, 100);
+            root.show (ui::EditorRoot::Overlay::None);
+        }
 
         ed.reset();
         session.setDark (userDark, false);

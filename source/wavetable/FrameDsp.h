@@ -55,8 +55,8 @@ void normalize (Frame& f, float peak = 1.0f);  // scale to the given peak (silen
 void removeDc (Frame& f);
 void invert (Frame& f);                         // upside down
 void reverse (Frame& f);                        // back to front
-// Second half becomes the first half played backwards and upside down, so the cycle is
-// point-symmetric (odd harmonics only, like a square or triangle).
+// Second half becomes the first half played backwards (a mirror image around the middle):
+// a saw becomes a triangle-like rise and fall.
 void mirror (Frame& f);
 // Low-pass on the cycle: harmonic n is scaled by a raised-cosine roll-off reaching zero at
 // `cutoffPartial` (default 64).
