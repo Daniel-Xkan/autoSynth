@@ -47,7 +47,16 @@ target_sources(AutoSynth PRIVATE
     source/effects/EffectsChain.cpp
     source/preset/Preset.cpp
     source/plugin/PluginProcessor.cpp
-    source/plugin/PluginEditor.cpp)
+    source/plugin/PluginEditor.cpp
+    source/render/OfflineRender.cpp
+    source/ai/AiTypes.cpp
+    source/ai/HttpTransport.cpp
+    source/ai/ClaudeProvider.cpp
+    source/ai/MockProvider.cpp
+    source/ai/PatchTools.cpp
+    source/ai/Proposal.cpp
+    source/ai/AiAgent.cpp
+    source/ai/AiSettings.cpp)
 
 target_include_directories(AutoSynth PUBLIC source)
 
@@ -56,6 +65,11 @@ target_compile_definitions(AutoSynth PUBLIC
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+if(APPLE)
+    # Keychain storage of the user's API key (source/ai/AiSettings.cpp).
+    target_link_libraries(AutoSynth PUBLIC "-framework Security")
+endif()
 
 target_link_libraries(AutoSynth
     PRIVATE
@@ -82,6 +96,11 @@ add_executable(AutoSynthRender tools/render_preset.cpp)
 autosynth_link_shared_code(AutoSynthRender)
 set_target_properties(AutoSynthRender PROPERTIES OUTPUT_NAME autosynth_render)
 set_target_properties(AutoSynthParamExport PROPERTIES OUTPUT_NAME autosynth_param_export)
+
+# AI harness: prompt -> model -> proposal -> preset JSON + rendered WAV (docs/AI.md).
+add_executable(AutoSynthAI tools/ai_harness.cpp)
+autosynth_link_shared_code(AutoSynthAI)
+set_target_properties(AutoSynthAI PROPERTIES OUTPUT_NAME autosynth_ai)
 
 add_custom_target(export_params
     COMMAND AutoSynthParamExport ${CMAKE_SOURCE_DIR}/params/parameters.json

@@ -1,0 +1,687 @@
+#include "ai/PatchTools.h"
+
+#include "preset/Preset.h"
+
+#include <cmath>
+#include <map>
+
+namespace autosynth::ai
+{
+
+namespace
+{
+bool isDimensionless (const std::string& unit)
+{
+    return unit == "fraction" || unit == "bipolar" || unit == "option" || unit == "on/off" || unit.empty();
+}
+
+juce::String normaliseLabel (const juce::String& s)
+{
+    return s.toLowerCase().removeCharacters (" -_");
+}
+
+juce::String numberText (double v)
+{
+    if (v == 0.0)
+        return "0";
+    const int digits = juce::jlimit (0, 6, 4 - (int) std::ceil (std::log10 (std::abs (v))));
+    auto t = juce::String (v, digits);
+    if (t.containsChar ('.'))
+        t = t.trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
+    return t;
+}
+
+double roundSignificant (double v)
+{
+    return numberText (v).getDoubleValue();
+}
+
+bool readNumber (const juce::var& v, double& out)
+{
+    if (v.isInt() || v.isInt64() || v.isDouble())
+    {
+        out = (double) v;
+        return true;
+    }
+    if (v.isString())
+    {
+        const auto t = v.toString().trim();
+        if (t.isEmpty() || ! (juce::CharacterFunctions::isDigit (t[0]) || t[0] == '-' || t[0] == '+' || t[0] == '.'))
+            return false;
+        out = t.getDoubleValue();
+        return true;
+    }
+    return false;
+}
+
+juce::var toVar (const juce::StringArray& a)
+{
+    juce::Array<juce::var> arr;
+    for (const auto& s : a)
+        arr.add (s);
+    return arr;
+}
+
+juce::String resultJson (const juce::var& v) { return toCompactJson (v); }
+
+ToolOutcome errorOutcome (const juce::String& message)
+{
+    ToolOutcome o;
+    o.isError = true;
+    o.result = resultJson (makeObject ({ { "error", message } }));
+    return o;
+}
+
+juce::var schema (std::initializer_list<std::pair<const char*, juce::var>> props, juce::StringArray required)
+{
+    auto* p = new juce::DynamicObject();
+    for (const auto& kv : props)
+        p->setProperty (juce::Identifier (kv.first), kv.second);
+    auto s = makeObject ({ { "type", "object" }, { "properties", juce::var (p) } });
+    if (! required.isEmpty())
+        s.getDynamicObject()->setProperty ("required", toVar (required));
+    return s;
+}
+
+juce::var prop (const char* type, const juce::String& description)
+{
+    return makeObject ({ { "type", type }, { "description", description } });
+}
+} // namespace
+
+//==============================================================================
+void PresetLibrary::addDirectory (const juce::File& dir)
+{
+    for (const auto& f : dir.findChildFiles (juce::File::findFiles, false, "*.json"))
+    {
+        preset::Preset p;
+        if (preset::fromJson (f.loadFileAsString(), p).ok)
+            add (p.name.isNotEmpty() ? p.name : f.getFileNameWithoutExtension(), f);
+    }
+    std::sort (entries.begin(), entries.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
+}
+
+void PresetLibrary::add (const juce::String& name, const juce::File& file)
+{
+    entries.emplace_back (name, file);
+}
+
+juce::StringArray PresetLibrary::names() const
+{
+    juce::StringArray n;
+    for (const auto& e : entries)
+        n.add (e.first);
+    return n;
+}
+
+bool PresetLibrary::load (const juce::String& name, std::vector<float>& out, juce::String& error) const
+{
+    for (const auto& e : entries)
+        if (e.first.equalsIgnoreCase (name.trim()))
+        {
+            preset::Preset p;
+            const auto report = preset::fromJson (e.second.loadFileAsString(), p);
+            if (! report.ok)
+            {
+                error = report.error;
+                return false;
+            }
+            out = p.values;
+            return true;
+        }
+    error = "no preset named '" + name + "'. Available: " + names().joinIntoString (", ");
+    return false;
+}
+
+//==============================================================================
+ValueCheck validateValue (const ParamSpec& s, const juce::var& v)
+{
+    ValueCheck c;
+    switch (s.type)
+    {
+        case ParamType::Choice:
+        {
+            if (v.isString())
+            {
+                const auto text = v.toString().trim();
+                for (size_t i = 0; i < s.choices.size(); ++i)
+                    if (text.equalsIgnoreCase (juce::String (s.choices[i])))
+                        return { true, (float) i, false, {} };
+                for (size_t i = 0; i < s.choices.size(); ++i)
+                    if (normaliseLabel (text) == normaliseLabel (juce::String (s.choices[i])))
+                        return { true, (float) i, false, {} };
+            }
+            double d = 0.0;
+            if (! v.isString() && ! v.isBool() && readNumber (v, d) && std::isfinite (d))
+            {
+                const double r = std::round (d);
+                if (r >= 0.0 && r < (double) s.choices.size())
+                    return { true, (float) r, false, {} };
+            }
+            c.note = s.choices.size() > 24 ? "must be 'none' or the id of a modulatable parameter"
+                                           : "must be one of: " + juce::StringArray ([&] {
+                                                 juce::StringArray a;
+                                                 for (const auto& x : s.choices)
+                                                     a.add (x);
+                                                 return a;
+                                             }()).joinIntoString (", ");
+            c.note = "invalid option '" + v.toString() + "': " + c.note;
+            return c;
+        }
+
+        case ParamType::Bool:
+        {
+            if (v.isBool())
+                return { true, (bool) v ? 1.0f : 0.0f, false, {} };
+            if (v.isString())
+            {
+                const auto t = v.toString().trim().toLowerCase();
+                if (t == "on" || t == "true" || t == "yes" || t == "1")
+                    return { true, 1.0f, false, {} };
+                if (t == "off" || t == "false" || t == "no" || t == "0")
+                    return { true, 0.0f, false, {} };
+            }
+            double d = 0.0;
+            if (readNumber (v, d) && (d == 0.0 || d == 1.0))
+                return { true, (float) d, false, {} };
+            c.note = "expected true or false, got " + juce::JSON::toString (v);
+            return c;
+        }
+
+        case ParamType::Int:
+        case ParamType::Float:
+        {
+            double d = 0.0;
+            if (v.isBool() || ! readNumber (v, d))
+            {
+                c.note = "expected a number, got " + juce::JSON::toString (v);
+                return c;
+            }
+            if (! std::isfinite (d))
+            {
+                c.note = "value is not finite";
+                return c;
+            }
+            c.ok = true;
+            const auto unit = isDimensionless (s.unit) ? juce::String() : " " + juce::String (s.unit);
+            double clamped = d;
+            if (d < s.min)
+            {
+                clamped = s.min;
+                c.adjusted = true;
+                c.note = "clamped " + numberText (d) + " to the minimum " + numberText (s.min) + unit;
+            }
+            else if (d > s.max)
+            {
+                clamped = s.max;
+                c.adjusted = true;
+                c.note = "clamped " + numberText (d) + " to the maximum " + numberText (s.max) + unit;
+            }
+            c.value = s.snap ((float) clamped);
+            if (! c.adjusted && std::abs ((double) c.value - clamped) > 1.0e-6 * std::max (1.0, (double) (s.max - s.min)))
+            {
+                c.adjusted = true;
+                c.note = "rounded " + numberText (d) + " to " + numberText (c.value) + unit + " (step " + numberText (s.step) + ")";
+            }
+            return c;
+        }
+    }
+    return c;
+}
+
+juce::var valueToJson (const ParamSpec& s, float v)
+{
+    switch (s.type)
+    {
+        case ParamType::Choice:
+            return juce::String (s.choices[(size_t) juce::jlimit (0, (int) s.choices.size() - 1, (int) std::lround (v))]);
+        case ParamType::Bool:
+            return v > 0.5f;
+        case ParamType::Int:
+            return (int) std::lround (v);
+        case ParamType::Float:
+            return roundSignificant (v);
+    }
+    return {};
+}
+
+juce::String formatValue (const ParamSpec& s, float v)
+{
+    switch (s.type)
+    {
+        case ParamType::Choice:
+            return valueToJson (s, v).toString();
+        case ParamType::Bool:
+            return v > 0.5f ? "on" : "off";
+        case ParamType::Int:
+        case ParamType::Float:
+            return numberText (s.type == ParamType::Int ? std::round (v) : v) + (isDimensionless (s.unit) ? juce::String() : " " + juce::String (s.unit));
+    }
+    return {};
+}
+
+//==============================================================================
+PatchToolbox::PatchToolbox (std::vector<float> start, const PresetLibrary* p) : values (std::move (start)), presets (p)
+{
+    if (values.size() != specs.size())
+    {
+        auto defaults = preset::defaultValues();
+        for (size_t i = 0; i < values.size() && i < defaults.size(); ++i)
+            defaults[i] = values[i];
+        values = defaults;
+    }
+}
+
+PatchToolbox::SlotIds PatchToolbox::slot (int i)
+{
+    const auto prefix = "mod" + std::to_string (i + 1) + "_";
+    return { paramIndex (prefix + "source"), paramIndex (prefix + "destination"), paramIndex (prefix + "amount") };
+}
+
+std::vector<ToolDefinition> PatchToolbox::definitions (const PresetLibrary* presets)
+{
+    std::vector<ToolDefinition> d;
+
+    d.push_back ({ "get_patch",
+                   "Returns the current patch: every parameter that differs from its default (plain units, choices as text) "
+                   "and the active modulation slots. Parameters not listed are at their catalogue default.",
+                   schema ({ { "group", prop ("string", "Optional: only parameters whose group or id prefix matches, e.g. \"Filter 1\" or \"osc2\".") },
+                             { "include_defaults", prop ("boolean", "Also list parameters at their default value. Default false.") } },
+                           {}) });
+
+    auto valuesProp = makeObject ({ { "type", "object" },
+                                    { "description", "Map of parameter id to new value in plain units, e.g. {\"filter1_cutoff\": 800, "
+                                                     "\"filter1_type\": \"Low-pass 24\", \"osc2_enable\": true}. Choices take their text." },
+                                    { "additionalProperties", makeObject ({ { "type", toVar ({ "number", "string", "boolean" }) } }) } });
+    d.push_back ({ "set_parameters",
+                   "Sets any number of parameters at once. Values are checked against the catalogue: out-of-range numbers are "
+                   "clamped, stepped values rounded, and invalid ids or options rejected; the result lists what was applied, "
+                   "adjusted or rejected. Prefer add_modulation/remove_modulation for the mod matrix.",
+                   schema ({ { "values", valuesProp } }, { "values" }) });
+
+    d.push_back ({ "add_modulation",
+                   "Routes a modulation source to a parameter (uses a free slot of the 16, or updates the slot that already has "
+                   "this source and destination). The amount (-1..1) is added to the destination's normalised knob position "
+                   "times the source value.",
+                   schema ({ { "source", prop ("string", "Source, e.g. \"LFO 1\", \"Env 2\", \"Velocity\", \"Mod Wheel\", \"Macro 1\".") },
+                             { "destination", prop ("string", "Id of a modulatable parameter, e.g. \"filter1_cutoff\".") },
+                             { "amount", prop ("number", "Depth, -1..1. 0.2-0.4 is a clear but moderate effect.") } },
+                           { "source", "destination", "amount" }) });
+
+    d.push_back ({ "remove_modulation",
+                   "Clears modulation slots: by slot number, or every slot matching a destination (and optionally a source).",
+                   schema ({ { "slot", prop ("integer", "Slot number 1-16.") },
+                             { "source", prop ("string", "Only slots with this source.") },
+                             { "destination", prop ("string", "Slots targeting this parameter id.") } },
+                           {}) });
+
+    d.push_back ({ "load_wavetable",
+                   "Selects the wavetable of an oscillator (and turns the oscillator on). Optionally sets the morph position.",
+                   schema ({ { "oscillator", prop ("integer", "1, 2 or 3.") },
+                             { "wavetable", makeObject ({ { "type", "string" }, { "enum", [] {
+                                                              juce::Array<juce::var> a;
+                                                              for (const auto& w : choices::wavetables())
+                                                                  a.add (juce::String (w));
+                                                              return juce::var (a);
+                                                          }() } }) },
+                             { "position", prop ("number", "Optional morph position 0..1.") } },
+                           { "oscillator", "wavetable" }) });
+
+    if (presets != nullptr && ! presets->names().isEmpty())
+    {
+        juce::Array<juce::var> names;
+        for (const auto& n : presets->names())
+            names.add (n);
+        d.push_back ({ "load_preset",
+                       "Replaces the whole patch with a factory preset as a starting point; refine it afterwards with the other tools.",
+                       schema ({ { "name", makeObject ({ { "type", "string" }, { "enum", juce::var (names) } }) } }, { "name" }) });
+    }
+    return d;
+}
+
+ToolOutcome PatchToolbox::execute (const juce::String& name, const juce::var& input)
+{
+    if (name == "get_patch")         return getPatch (input);
+    if (name == "set_parameters")    return setParameters (input);
+    if (name == "add_modulation")    return addModulation (input);
+    if (name == "remove_modulation") return removeModulation (input);
+    if (name == "load_wavetable")    return loadWavetable (input);
+    if (name == "load_preset")       return loadPreset (input);
+    return errorOutcome ("unknown tool '" + name + "'. Tools: get_patch, set_parameters, add_modulation, remove_modulation, load_wavetable, load_preset.");
+}
+
+ToolOutcome PatchToolbox::getPatch (const juce::var& input) const
+{
+    const auto filter = input.getProperty ("group", "").toString().trim();
+    const bool includeDefaults = (bool) input.getProperty ("include_defaults", false);
+
+    auto* vals = new juce::DynamicObject();
+    for (size_t i = 0; i < specs.size(); ++i)
+    {
+        const auto& s = specs[i];
+        if (s.group == "Mod Matrix")
+            continue;
+        if (filter.isNotEmpty() && ! juce::String (s.group).equalsIgnoreCase (filter) && ! juce::String (s.id).startsWithIgnoreCase (filter))
+            continue;
+        const bool atDefault = std::abs (values[i] - s.defaultValue) <= 1.0e-6f * std::max (1.0f, s.max - s.min);
+        if (atDefault && ! includeDefaults)
+            continue;
+        vals->setProperty (juce::Identifier (s.id), valueToJson (s, values[i]));
+    }
+
+    juce::Array<juce::var> mods;
+    for (int k = 0; k < kNumModSlots; ++k)
+    {
+        const auto ids = slot (k);
+        if (std::lround (values[(size_t) ids.destination]) == 0)
+            continue;
+        mods.add (makeObject ({ { "slot", k + 1 },
+                                { "source", valueToJson (specs[(size_t) ids.source], values[(size_t) ids.source]) },
+                                { "destination", valueToJson (specs[(size_t) ids.destination], values[(size_t) ids.destination]) },
+                                { "amount", valueToJson (specs[(size_t) ids.amount], values[(size_t) ids.amount]) } }));
+    }
+
+    ToolOutcome o;
+    o.result = resultJson (makeObject ({ { "values", juce::var (vals) }, { "modulation", mods },
+                                         { "note", includeDefaults ? "all values listed" : "parameters not listed are at their default" } }));
+    return o;
+}
+
+bool PatchToolbox::setChecked (int index, const juce::var& v, juce::var& applied, juce::StringArray& adjustments, juce::String& error)
+{
+    const auto& s = specs[(size_t) index];
+    const auto check = validateValue (s, v);
+    if (! check.ok)
+    {
+        error = check.note;
+        return false;
+    }
+    values[(size_t) index] = check.value;
+    applied = valueToJson (s, check.value);
+    if (check.adjusted)
+        adjustments.add (juce::String (s.id) + ": " + check.note);
+    return true;
+}
+
+ToolOutcome PatchToolbox::setParameters (const juce::var& input)
+{
+    // Accept {"values": {...}} and, leniently, the map at the top level.
+    auto map = input.getProperty ("values", {});
+    if (! map.isObject() && input.isObject())
+        map = input;
+    if (! map.isObject() || map.getDynamicObject()->getProperties().isEmpty())
+        return errorOutcome ("expected {\"values\": {\"<parameter id>\": <value>, ...}}");
+
+    auto* applied = new juce::DynamicObject();
+    auto* errors = new juce::DynamicObject();
+    ToolOutcome o;
+    for (const auto& kv : map.getDynamicObject()->getProperties())
+    {
+        const auto id = kv.name.toString();
+        const int index = findParamIndex (id.toStdString());
+        if (index < 0)
+        {
+            errors->setProperty (kv.name, "unknown parameter id");
+            continue;
+        }
+        juce::var appliedValue;
+        juce::String error;
+        if (setChecked (index, kv.value, appliedValue, o.adjustments, error))
+            applied->setProperty (kv.name, appliedValue);
+        else
+            errors->setProperty (kv.name, error);
+    }
+
+    auto result = makeObject ({ { "applied", juce::var (applied) } });
+    if (! o.adjustments.isEmpty())
+        result.getDynamicObject()->setProperty ("adjusted", toVar (o.adjustments));
+    if (! errors->getProperties().isEmpty())
+        result.getDynamicObject()->setProperty ("rejected", juce::var (errors));
+    o.isError = applied->getProperties().isEmpty();
+    o.result = resultJson (result);
+    return o;
+}
+
+ToolOutcome PatchToolbox::addModulation (const juce::var& input)
+{
+    const auto s0 = slot (0);
+    const auto& srcSpec = specs[(size_t) s0.source];
+    const auto& dstSpec = specs[(size_t) s0.destination];
+    const auto& amtSpec = specs[(size_t) s0.amount];
+
+    const auto src = validateValue (srcSpec, input.getProperty ("source", {}));
+    if (! src.ok || std::lround (src.value) == 0)
+        return errorOutcome ("source: " + (src.ok ? juce::String ("must not be None") : src.note));
+    const auto dst = validateValue (dstSpec, input.getProperty ("destination", {}));
+    if (! dst.ok || std::lround (dst.value) == 0)
+    {
+        const auto id = input.getProperty ("destination", "").toString();
+        const int idx = findParamIndex (id.toStdString());
+        return errorOutcome ("destination: " + (idx >= 0 ? "'" + id + "' cannot be modulated" : dst.note));
+    }
+    if (input.getProperty ("amount", {}).isVoid())
+        return errorOutcome ("amount is required (-1..1)");
+    const auto amt = validateValue (amtSpec, input.getProperty ("amount", {}));
+    if (! amt.ok)
+        return errorOutcome ("amount: " + amt.note);
+
+    int target = -1;
+    for (int k = 0; k < kNumModSlots && target < 0; ++k)
+    {
+        const auto ids = slot (k);
+        if (std::lround (values[(size_t) ids.source]) == std::lround (src.value)
+            && std::lround (values[(size_t) ids.destination]) == std::lround (dst.value))
+            target = k;
+    }
+    for (int k = 0; k < kNumModSlots && target < 0; ++k)
+        if (std::lround (values[(size_t) slot (k).destination]) == 0)
+            target = k;
+    if (target < 0)
+        return errorOutcome ("all 16 modulation slots are in use; remove one first");
+
+    const auto ids = slot (target);
+    values[(size_t) ids.source] = src.value;
+    values[(size_t) ids.destination] = dst.value;
+    values[(size_t) ids.amount] = amt.value;
+
+    ToolOutcome o;
+    if (amt.adjusted)
+        o.adjustments.add ("mod" + juce::String (target + 1) + "_amount: " + amt.note);
+    auto result = makeObject ({ { "slot", target + 1 },
+                                { "source", valueToJson (srcSpec, src.value) },
+                                { "destination", valueToJson (dstSpec, dst.value) },
+                                { "amount", valueToJson (amtSpec, amt.value) } });
+    if (! o.adjustments.isEmpty())
+        result.getDynamicObject()->setProperty ("adjusted", toVar (o.adjustments));
+    o.result = resultJson (result);
+    return o;
+}
+
+ToolOutcome PatchToolbox::removeModulation (const juce::var& input)
+{
+    const auto s0 = slot (0);
+    const auto slotVar = input.getProperty ("slot", {});
+    const auto srcVar = input.getProperty ("source", {});
+    const auto dstVar = input.getProperty ("destination", {});
+
+    int wantSlot = -1, wantSrc = -1, wantDst = -1;
+    if (! slotVar.isVoid())
+    {
+        double d = 0.0;
+        if (! readNumber (slotVar, d) || d < 1 || d > kNumModSlots)
+            return errorOutcome ("slot must be 1-16");
+        wantSlot = (int) std::lround (d) - 1;
+    }
+    if (! srcVar.isVoid())
+    {
+        const auto c = validateValue (specs[(size_t) s0.source], srcVar);
+        if (! c.ok)
+            return errorOutcome ("source: " + c.note);
+        wantSrc = (int) std::lround (c.value);
+    }
+    if (! dstVar.isVoid())
+    {
+        const auto c = validateValue (specs[(size_t) s0.destination], dstVar);
+        if (! c.ok)
+            return errorOutcome ("destination: " + c.note);
+        wantDst = (int) std::lround (c.value);
+    }
+    if (wantSlot < 0 && wantSrc < 0 && wantDst < 0)
+        return errorOutcome ("give a slot number, or a destination (and optionally a source)");
+
+    juce::Array<juce::var> removed;
+    for (int k = 0; k < kNumModSlots; ++k)
+    {
+        const auto ids = slot (k);
+        if (wantSlot >= 0 && k != wantSlot)
+            continue;
+        if (wantSrc >= 0 && std::lround (values[(size_t) ids.source]) != wantSrc)
+            continue;
+        if (wantDst >= 0 && std::lround (values[(size_t) ids.destination]) != wantDst)
+            continue;
+        if (std::lround (values[(size_t) ids.destination]) == 0 && std::lround (values[(size_t) ids.source]) == 0)
+            continue;
+        values[(size_t) ids.source] = specs[(size_t) ids.source].defaultValue;
+        values[(size_t) ids.destination] = specs[(size_t) ids.destination].defaultValue;
+        values[(size_t) ids.amount] = specs[(size_t) ids.amount].defaultValue;
+        removed.add (k + 1);
+    }
+    if (removed.isEmpty())
+        return errorOutcome ("no matching modulation slot");
+    ToolOutcome o;
+    o.result = resultJson (makeObject ({ { "removed_slots", removed } }));
+    return o;
+}
+
+ToolOutcome PatchToolbox::loadWavetable (const juce::var& input)
+{
+    double d = 0.0;
+    if (! readNumber (input.getProperty ("oscillator", {}), d) || std::lround (d) < 1 || std::lround (d) > kNumOscillators)
+        return errorOutcome ("oscillator must be 1, 2 or 3");
+    const auto osc = "osc" + juce::String (std::lround (d)) + "_";
+    const int wtIndex = paramIndex ((osc + "wavetable").toStdString());
+
+    ToolOutcome o;
+    juce::var applied;
+    juce::String error;
+    if (! setChecked (wtIndex, input.getProperty ("wavetable", {}), applied, o.adjustments, error))
+        return errorOutcome ("wavetable: " + error);
+
+    auto result = makeObject ({ { "wavetable", applied } });
+    const auto pos = input.getProperty ("position", {});
+    if (! pos.isVoid())
+    {
+        juce::var p;
+        if (! setChecked (paramIndex ((osc + "position").toStdString()), pos, p, o.adjustments, error))
+            return errorOutcome ("position: " + error);
+        result.getDynamicObject()->setProperty ("position", p);
+    }
+    const int enableIndex = paramIndex ((osc + "enable").toStdString());
+    if (values[(size_t) enableIndex] < 0.5f)
+    {
+        values[(size_t) enableIndex] = 1.0f;
+        result.getDynamicObject()->setProperty ("note", "oscillator was off and has been turned on");
+    }
+    if (! o.adjustments.isEmpty())
+        result.getDynamicObject()->setProperty ("adjusted", toVar (o.adjustments));
+    o.result = resultJson (result);
+    return o;
+}
+
+ToolOutcome PatchToolbox::loadPreset (const juce::var& input)
+{
+    if (presets == nullptr)
+        return errorOutcome ("no presets are available");
+    const auto name = input.getProperty ("name", "").toString();
+    std::vector<float> loaded;
+    juce::String error;
+    if (! presets->load (name, loaded, error))
+        return errorOutcome (error);
+    values = loaded;
+    ToolOutcome o;
+    o.result = resultJson (makeObject ({ { "loaded", name }, { "note", "the whole patch was replaced; call get_patch to see it" } }));
+    return o;
+}
+
+//==============================================================================
+juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
+{
+    juce::String p;
+    p << "You are the sound designer inside AutoSynth, a wavetable synthesizer. The user describes a sound in words; "
+         "you build it by changing the synth's parameters with the tools.\n\n"
+         "How to work:\n"
+         "- Start each request by calling get_patch: the user may have moved knobs since your last change.\n"
+         "- Make all related changes in as few set_parameters calls as you can; use add_modulation / remove_modulation for movement "
+         "(LFOs, envelopes, velocity, macros), load_wavetable to pick oscillator tables, and load_preset only when a factory preset is a "
+         "much better starting point than the current patch.\n"
+         "- When the user refines (\"darker\", \"more movement\", \"less reverb\"), adjust the current patch; do not start over unless asked.\n"
+         "- Your changes become a proposal that the user auditions and then applies or discards, so change only what the request needs.\n"
+         "- Tool results report values that were clamped, rounded or rejected. Fix rejected values; accept clamps unless they matter.\n"
+         "- Keep the output level sensible: master_volume near -6 dB, and lower oscillator levels when stacking unison voices or several oscillators.\n"
+         "- Envelope 1 is the amplitude envelope. Notes are tested at middle C unless the user says otherwise.\n"
+         "- Finish with one to three plain sentences saying what you changed and why. No lists of every value.\n\n"
+         "Values are plain units. Units: fraction = 0..1, bipolar = -1..1. Skewed ranges list the value at the knob's middle "
+         "(\"mid\"). Modulation adds source x amount to the destination's normalised (0..1) knob position, so amount 0.25 sweeps a "
+         "quarter of the knob range. Parameters marked ~mod can be modulation destinations.\n\n"
+         "Parameter catalogue (id: range, default, description):\n";
+
+    std::map<std::string, std::string> seen;  // description -> first id
+    std::string group;
+    for (const auto& s : specs)
+    {
+        if (s.group == "Mod Matrix")
+            continue;
+        if (s.group != group)
+        {
+            group = s.group;
+            p << "\n## " << group << "\n";
+        }
+        juce::String range;
+        switch (s.type)
+        {
+            case ParamType::Choice:
+            {
+                juce::StringArray c;
+                for (const auto& x : s.choices)
+                    c.add (x);
+                range = c.joinIntoString ("|");
+                break;
+            }
+            case ParamType::Bool:
+                range = "on/off";
+                break;
+            case ParamType::Int:
+            case ParamType::Float:
+                range = numberText (s.min) + ".." + numberText (s.max) + (isDimensionless (s.unit) ? juce::String() : " " + juce::String (s.unit));
+                if (s.unit == "fraction" || s.unit == "bipolar")
+                    range << " " << s.unit;
+                if (s.type == ParamType::Int)
+                    range << " int";
+                if (s.curve == Curve::Skewed && s.hasCentre)
+                    range << " (mid " << numberText (s.centre) << ")";
+                break;
+        }
+        p << s.id << ": " << range << ", def " << formatValue (s, s.defaultValue) << (s.modulatable ? " ~mod" : "");
+        auto it = seen.find (s.description);
+        if (it == seen.end())
+        {
+            seen[s.description] = s.id;
+            p << " - " << s.description;
+        }
+        else
+            p << " - same as " << it->second;
+        p << "\n";
+    }
+
+    juce::StringArray sources;
+    for (const auto& x : choices::modSources())
+        if (x != "None")
+            sources.add (x);
+    p << "\n## Mod Matrix\n"
+      << kNumModSlots << " slots (mod1..mod" << kNumModSlots << "_source/_destination/_amount); manage them with add_modulation and "
+         "remove_modulation. Sources: " << sources.joinIntoString (", ")
+      << ". Envelopes, Velocity, Mod Wheel, Aftertouch and Macros are 0..1; LFOs, Note, Pitch Bend and Random are -1..1.\n";
+    return p;
+}
+
+} // namespace autosynth::ai

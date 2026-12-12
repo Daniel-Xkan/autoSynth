@@ -2,7 +2,8 @@
 
 An AI-controllable wavetable synthesizer (VST3 / AU / Standalone) built with C++ and JUCE.
 Later an AI chat will set every parameter to reach a described sound. This repository is
-currently at **phase 1**: the sound engine and the parameter list. The UI is JUCE's generic
+at **phase 1** (the sound engine and the parameter list) plus the **phase 3a AI engine** (prompt →
+tool calls → reviewable proposal, with a command-line harness; the chat UI is phase 3b). The UI is JUCE's generic
 parameter editor plus a test-note button and on-screen keyboard; the real UI comes later.
 
 The engine is written from scratch for this project (no Vital/Serum or other GPL code).
@@ -54,6 +55,13 @@ The Catch2 suite (`tests/`) covers:
   automation of every parameter stay finite; and **`processBlock` performs no heap allocation**
   (checked by counting `operator new` calls).
 
+- **AI engine** (`AiTests.cpp`): value validation and clamping for every tool; the Claude request
+  format, response parsing, retries, timeouts and cancellation (through a fake transport, offline);
+  proposals with apply/discard/undo/redo/A-B on a patch and on the processor; applying a proposal
+  glides without clicks and without audio-thread allocation, also with the audio thread running
+  concurrently; a scripted mock-provider round trip from prompt to rendered audio, including a
+  refinement turn; and an end-to-end `autosynth_ai` run with the mock (`ai_harness_mock_*`).
+
 pluginval (strictness 10) passes on the VST3 and AU, and `auval -v aumu Asy1 Atsy` passes once
 the component is installed. CI (`.github/workflows/ci.yml`) builds, runs the tests, checks the
 parameter JSON is current and runs pluginval on the VST3.
@@ -71,6 +79,18 @@ parameter JSON is current and runs pluginval on the VST3.
   build/autosynth_render presets/wobble_bass.json /tmp/wobble.wav 36 1.5 1.0
   # args: <preset.json | -> <out.wav> [midiNote] [holdSeconds] [tailSeconds]
   ```
+
+## AI sound designer
+
+Describe a sound, get a proposal, apply it. Bring your own Anthropic key (Keychain or
+`ANTHROPIC_API_KEY`); default model Claude Sonnet 5.5. See **[docs/AI.md](docs/AI.md)**.
+
+```sh
+build/autosynth_ai --set-key                                  # or: export ANTHROPIC_API_KEY=...
+build/autosynth_ai "a dark Reese bass" "more grit" --note 36  # writes ai-out/*.json, *.wav, *.log.json
+scripts/run_sound_prompts.sh                                  # 30 listening-check prompts
+build/autosynth_ai --provider mock "warm wobble bass"         # offline, no key
+```
 
 ## The parameter list (single source of truth)
 
@@ -142,7 +162,12 @@ source/engine/    SynthEngine (MIDI, voice allocation, smoothing, mod matrix) an
 source/effects/   EffectsChain
 source/preset/    Preset JSON read/write
 source/plugin/    JUCE AudioProcessor and the test editor
-tools/            autosynth_param_export, autosynth_render
+source/ai/        AI engine: providers, tools, proposals, agent loop, key storage (docs/AI.md)
+source/render/    Offline note rendering
+tools/            autosynth_param_export, autosynth_render, autosynth_ai
+ai/               Listening-check prompts (sound_prompts.json)
+scripts/          run_sound_prompts.sh
+docs/             AI.md
 tests/            Catch2 tests (run through CTest)
 params/           Generated parameter list JSON (committed)
 presets/          Example presets
