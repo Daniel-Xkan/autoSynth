@@ -37,6 +37,7 @@ int main (int argc, char** argv)
             return 1;
         }
     }
+    proc.setNonRealtime (true);  // offline: highest oversampling
     proc.prepareToPlay (sampleRate, block);
 
     const int holdSamples = (int) (hold * sampleRate);

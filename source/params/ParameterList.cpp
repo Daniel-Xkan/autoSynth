@@ -122,6 +122,10 @@ std::vector<ParamSpec> buildBaseList()
     L.push_back (makeFloat ("pitch_offset", "Pitch Offset", master, -48.0f, 48.0f, 0.0f, "st",
                             "Pitch offset for all oscillators, in semitones (fractions allowed). Mainly a modulation target: "
                             "route an envelope here for pitch drops (kicks, zaps) or an LFO for vibrato."));
+    L.push_back (makeChoice ("oversampling", "Oversampling", master, { "1x", "2x", "4x" }, 1,
+                             "Internal oversampling of the oscillators, filters and distortion while playing live. Higher factors "
+                             "reduce aliasing (inharmonic, metallic noise on bright, high or heavily distorted sounds) at the cost "
+                             "of CPU (2x roughly doubles the voice cost, 4x quadruples it). Offline rendering (bounce/export) always uses 4x."));
 
     // ---- Macros ---------------------------------------------------------------
     for (int i = 1; i <= kNumMacros; ++i)
@@ -145,7 +149,9 @@ std::vector<ParamSpec> buildBaseList()
                                      ". Basic Shapes morphs sine to triangle to saw to square; Pulse Width sweeps a pulse from wide to thin; "
                                      "Harmonic Sweep adds harmonics from a sine to a bright buzz; Vocal Formants moves through the vowels A-E-I-O-U; "
                                      "Hard Sync sweeps a synced saw; FM Bells sweeps the FM index; Organ Drawbars adds organ partials; "
-                                     "Digital Steps quantises a sine into fewer and fewer steps."));
+                                     "Digital Steps quantises a sine into fewer and fewer steps. User plays the wavetable imported into "
+                                     "this oscillator from a .wav file (single cycle or Serum-style multi-frame; saved inside the preset); "
+                                     "without an imported table it plays Basic Shapes."));
         L.push_back (makeFloat (o + "position", on + "Wavetable Position", g, 0.0f, 1.0f, 0.0f, "",
                                 "Morph position inside the wavetable (0 = first frame, 1 = last frame). Sweeping it changes the timbre smoothly."));
         L.push_back (makeChoice (o + "warp_mode", on + "Warp Mode", g, choices::warpModes(), 0,
@@ -282,6 +288,10 @@ std::vector<ParamSpec> buildBaseList()
         L.push_back (makeSkewed ("dist_tone", "Distortion Tone", g, 200.0f, 20000.0f, 12000.0f, 3000.0f, "Hz",
                                  "Low-pass filter after the distortion to tame harsh highs."));
         L.push_back (makeFloat ("dist_mix", "Distortion Mix", g, 0.0f, 1.0f, 1.0f, "", "Dry/wet balance of the distortion."));
+        L.push_back (makeChoice ("dist_mode", "Distortion Mode", g, { "Global", "Per Voice" }, 0,
+                                 "Global: one distortion on the sum of all notes (chords intermodulate and get gritty). "
+                                 "Per Voice: every note is distorted on its own (cleaner chords), and per-note modulation "
+                                 "(envelopes, velocity, note, retriggered LFOs) of the distortion settings works note by note."));
     }
     {
         const std::string g = "Compressor";
@@ -377,7 +387,7 @@ namespace choices
 const std::vector<std::string>& wavetables()
 {
     static const std::vector<std::string> c { "Basic Shapes", "Pulse Width", "Harmonic Sweep", "Vocal Formants",
-                                              "Hard Sync", "FM Bells", "Organ Drawbars", "Digital Steps" };
+                                              "Hard Sync", "FM Bells", "Organ Drawbars", "Digital Steps", "User" };
     return c;
 }
 const std::vector<std::string>& warpModes()

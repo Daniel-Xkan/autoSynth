@@ -1,7 +1,7 @@
 {
   "schema": "autosynth-parameters",
   "version": 1,
-  "count": 238,
+  "count": 240,
   "notes": "Values are plain (unnormalised) units. Skewed curves map a knob position norm in 0..1 to min + (max - min) * norm^(1/skew). Mod-matrix amounts add amount * source to the destination's normalised (0..1) knob position. Choice parameters accept either the index or the choice text in presets. Units: 'fraction' = dimensionless 0..1 amount, 'bipolar' = dimensionless -1..1 amount, 'option' = choice index, 'on/off' = switch.",
   "parameters": [
     {
@@ -181,6 +181,28 @@
       "description": "Pitch offset for all oscillators, in semitones (fractions allowed). Mainly a modulation target: route an envelope here for pitch drops (kicks, zaps) or an LFO for vibrato."
     },
     {
+      "id": "oversampling",
+      "name": "Oversampling",
+      "group": "Master",
+      "type": "choice",
+      "min": 0.0,
+      "max": 2.0,
+      "step": 1.0,
+      "default": 1.0,
+      "unit": "option",
+      "curve": {
+        "type": "linear",
+        "skew": 1.0
+      },
+      "choices": [
+        "1x",
+        "2x",
+        "4x"
+      ],
+      "modulatable": false,
+      "description": "Internal oversampling of the oscillators, filters and distortion while playing live. Higher factors reduce aliasing (inharmonic, metallic noise on bright, high or heavily distorted sounds) at the cost of CPU (2x roughly doubles the voice cost, 4x quadruples it). Offline rendering (bounce/export) always uses 4x."
+    },
+    {
       "id": "macro1",
       "name": "Macro 1",
       "group": "Macros",
@@ -305,7 +327,7 @@
       "group": "Oscillator 1",
       "type": "choice",
       "min": 0.0,
-      "max": 7.0,
+      "max": 8.0,
       "step": 1.0,
       "default": 0.0,
       "unit": "option",
@@ -321,10 +343,11 @@
         "Hard Sync",
         "FM Bells",
         "Organ Drawbars",
-        "Digital Steps"
+        "Digital Steps",
+        "User"
       ],
       "modulatable": false,
-      "description": "Which built-in wavetable the oscillator plays. Options: Basic Shapes, Pulse Width, Harmonic Sweep, Vocal Formants, Hard Sync, FM Bells, Organ Drawbars, Digital Steps. Basic Shapes morphs sine to triangle to saw to square; Pulse Width sweeps a pulse from wide to thin; Harmonic Sweep adds harmonics from a sine to a bright buzz; Vocal Formants moves through the vowels A-E-I-O-U; Hard Sync sweeps a synced saw; FM Bells sweeps the FM index; Organ Drawbars adds organ partials; Digital Steps quantises a sine into fewer and fewer steps."
+      "description": "Which built-in wavetable the oscillator plays. Options: Basic Shapes, Pulse Width, Harmonic Sweep, Vocal Formants, Hard Sync, FM Bells, Organ Drawbars, Digital Steps, User. Basic Shapes morphs sine to triangle to saw to square; Pulse Width sweeps a pulse from wide to thin; Harmonic Sweep adds harmonics from a sine to a bright buzz; Vocal Formants moves through the vowels A-E-I-O-U; Hard Sync sweeps a synced saw; FM Bells sweeps the FM index; Organ Drawbars adds organ partials; Digital Steps quantises a sine into fewer and fewer steps. User plays the wavetable imported into this oscillator from a .wav file (single cycle or Serum-style multi-frame; saved inside the preset); without an imported table it plays Basic Shapes."
     },
     {
       "id": "osc1_position",
@@ -619,7 +642,7 @@
       "group": "Oscillator 2",
       "type": "choice",
       "min": 0.0,
-      "max": 7.0,
+      "max": 8.0,
       "step": 1.0,
       "default": 2.0,
       "unit": "option",
@@ -635,10 +658,11 @@
         "Hard Sync",
         "FM Bells",
         "Organ Drawbars",
-        "Digital Steps"
+        "Digital Steps",
+        "User"
       ],
       "modulatable": false,
-      "description": "Which built-in wavetable the oscillator plays. Options: Basic Shapes, Pulse Width, Harmonic Sweep, Vocal Formants, Hard Sync, FM Bells, Organ Drawbars, Digital Steps. Basic Shapes morphs sine to triangle to saw to square; Pulse Width sweeps a pulse from wide to thin; Harmonic Sweep adds harmonics from a sine to a bright buzz; Vocal Formants moves through the vowels A-E-I-O-U; Hard Sync sweeps a synced saw; FM Bells sweeps the FM index; Organ Drawbars adds organ partials; Digital Steps quantises a sine into fewer and fewer steps."
+      "description": "Which built-in wavetable the oscillator plays. Options: Basic Shapes, Pulse Width, Harmonic Sweep, Vocal Formants, Hard Sync, FM Bells, Organ Drawbars, Digital Steps, User. Basic Shapes morphs sine to triangle to saw to square; Pulse Width sweeps a pulse from wide to thin; Harmonic Sweep adds harmonics from a sine to a bright buzz; Vocal Formants moves through the vowels A-E-I-O-U; Hard Sync sweeps a synced saw; FM Bells sweeps the FM index; Organ Drawbars adds organ partials; Digital Steps quantises a sine into fewer and fewer steps. User plays the wavetable imported into this oscillator from a .wav file (single cycle or Serum-style multi-frame; saved inside the preset); without an imported table it plays Basic Shapes."
     },
     {
       "id": "osc2_position",
@@ -933,7 +957,7 @@
       "group": "Oscillator 3",
       "type": "choice",
       "min": 0.0,
-      "max": 7.0,
+      "max": 8.0,
       "step": 1.0,
       "default": 2.0,
       "unit": "option",
@@ -949,10 +973,11 @@
         "Hard Sync",
         "FM Bells",
         "Organ Drawbars",
-        "Digital Steps"
+        "Digital Steps",
+        "User"
       ],
       "modulatable": false,
-      "description": "Which built-in wavetable the oscillator plays. Options: Basic Shapes, Pulse Width, Harmonic Sweep, Vocal Formants, Hard Sync, FM Bells, Organ Drawbars, Digital Steps. Basic Shapes morphs sine to triangle to saw to square; Pulse Width sweeps a pulse from wide to thin; Harmonic Sweep adds harmonics from a sine to a bright buzz; Vocal Formants moves through the vowels A-E-I-O-U; Hard Sync sweeps a synced saw; FM Bells sweeps the FM index; Organ Drawbars adds organ partials; Digital Steps quantises a sine into fewer and fewer steps."
+      "description": "Which built-in wavetable the oscillator plays. Options: Basic Shapes, Pulse Width, Harmonic Sweep, Vocal Formants, Hard Sync, FM Bells, Organ Drawbars, Digital Steps, User. Basic Shapes morphs sine to triangle to saw to square; Pulse Width sweeps a pulse from wide to thin; Harmonic Sweep adds harmonics from a sine to a bright buzz; Vocal Formants moves through the vowels A-E-I-O-U; Hard Sync sweeps a synced saw; FM Bells sweeps the FM index; Organ Drawbars adds organ partials; Digital Steps quantises a sine into fewer and fewer steps. User plays the wavetable imported into this oscillator from a .wav file (single cycle or Serum-style multi-frame; saved inside the preset); without an imported table it plays Basic Shapes."
     },
     {
       "id": "osc3_position",
@@ -2770,6 +2795,27 @@
       },
       "modulatable": true,
       "description": "Dry/wet balance of the distortion."
+    },
+    {
+      "id": "dist_mode",
+      "name": "Distortion Mode",
+      "group": "Distortion",
+      "type": "choice",
+      "min": 0.0,
+      "max": 1.0,
+      "step": 1.0,
+      "default": 0.0,
+      "unit": "option",
+      "curve": {
+        "type": "linear",
+        "skew": 1.0
+      },
+      "choices": [
+        "Global",
+        "Per Voice"
+      ],
+      "modulatable": false,
+      "description": "Global: one distortion on the sum of all notes (chords intermodulate and get gritty). Per Voice: every note is distorted on its own (cleaner chords), and per-note modulation (envelopes, velocity, note, retriggered LFOs) of the distortion settings works note by note."
     },
     {
       "id": "comp_enable",

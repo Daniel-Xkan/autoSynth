@@ -42,6 +42,25 @@ juce::var toVar (const Preset& preset)
     root->setProperty ("version", 1);
     root->setProperty ("name", preset.name);
     root->setProperty ("parameters", juce::var (params));
+
+    auto* tables = new juce::DynamicObject();
+    for (int o = 0; o < kNumOscillators; ++o)
+    {
+        const auto& t = preset.wavetables[(size_t) o];
+        if (! t.isValid())
+            continue;
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty ("name", t.name);
+        entry->setProperty ("frame_size", TableView::kFrameSize);
+        entry->setProperty ("num_frames", t.numFrames);
+        entry->setProperty ("encoding", "float32le-base64");
+        entry->setProperty ("data", wavetable_import::encodeSamples (t.samples));
+        tables->setProperty ("osc" + juce::String (o + 1), juce::var (entry));
+    }
+    if (! tables->getProperties().isEmpty())
+        root->setProperty ("user_wavetables", juce::var (tables));
+    else
+        delete tables;
     return juce::var (root);
 }
 
@@ -90,6 +109,7 @@ LoadReport fromVar (const juce::var& root, Preset& out)
     LoadReport report;
     const auto& specs = parameterList();
     out.values = defaultValues();
+    out.wavetables = {};
     out.name = root.getProperty ("name", "Untitled").toString();
 
     auto* params = root.getProperty ("parameters", {}).getDynamicObject();
@@ -117,6 +137,28 @@ LoadReport fromVar (const juce::var& root, Preset& out)
             out.values[i] = s.snap (value);
         else
             report.invalidIds.add (s.id);
+    }
+
+    if (auto* tables = root.getProperty ("user_wavetables", {}).getDynamicObject())
+    {
+        for (int o = 0; o < kNumOscillators; ++o)
+        {
+            const juce::String key = "osc" + juce::String (o + 1);
+            if (! tables->hasProperty (key))
+                continue;
+            const auto entry = tables->getProperty (key);
+            WavetableData t;
+            t.name = entry.getProperty ("name", "User").toString();
+            t.numFrames = (int) entry.getProperty ("num_frames", 0);
+            const int frameSize = (int) entry.getProperty ("frame_size", TableView::kFrameSize);
+            const auto encoding = entry.getProperty ("encoding", "float32le-base64").toString();
+            if (frameSize == TableView::kFrameSize && encoding == "float32le-base64"
+                && t.numFrames > 0 && t.numFrames <= UserWavetable::kMaxFrames
+                && wavetable_import::decodeSamples (entry.getProperty ("data", "").toString(), t.samples) && t.isValid())
+                out.wavetables[(size_t) o] = std::move (t);
+            else
+                report.invalidWavetables.add (key);
+        }
     }
 
     report.ok = true;

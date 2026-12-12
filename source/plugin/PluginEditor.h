@@ -23,13 +23,15 @@ private:
     void handleNoteOff (juce::MidiKeyboardState*, int channel, int note, float velocity) override;
     void savePreset();
     void loadPreset();
+    void loadWavetable();
 
     AutoSynthProcessor& synth;
     juce::GenericAudioProcessorEditor generic;
     juce::MidiKeyboardState keyboardState;
     juce::MidiKeyboardComponent keyboard { keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard };
     juce::TextButton testNote { "Test note (hold)" }, saveButton { "Save preset..." }, loadButton { "Load preset..." },
-        initButton { "Init" };
+        initButton { "Init" }, wavetableButton { "Load wavetable..." };
+    juce::ComboBox wavetableTarget;
     juce::Label status;
     std::unique_ptr<juce::FileChooser> chooser;
     bool testNoteDown = false;

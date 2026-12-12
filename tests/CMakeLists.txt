@@ -7,7 +7,8 @@ FetchContent_MakeAvailable(Catch2)
 add_executable(AutoSynthTests
     ParameterListTests.cpp
     PresetTests.cpp
-    EngineTests.cpp)
+    EngineTests.cpp
+    EngineUpgradeTests.cpp)
 
 autosynth_link_shared_code(AutoSynthTests)
 target_link_libraries(AutoSynthTests PRIVATE Catch2::Catch2WithMain)

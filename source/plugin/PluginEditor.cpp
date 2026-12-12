@@ -12,6 +12,13 @@ AutoSynthEditor::AutoSynthEditor (AutoSynthProcessor& p)
     addAndMakeVisible (saveButton);
     addAndMakeVisible (loadButton);
     addAndMakeVisible (initButton);
+    addAndMakeVisible (wavetableButton);
+    addAndMakeVisible (wavetableTarget);
+    for (int o = 1; o <= kNumOscillators; ++o)
+        wavetableTarget.addItem ("Osc " + juce::String (o), o);
+    wavetableTarget.setSelectedId (1, juce::dontSendNotification);
+    wavetableTarget.setTooltip ("Oscillator that receives the imported wavetable");
+    wavetableButton.onClick = [this] { loadWavetable(); };
     addAndMakeVisible (status);
 
     keyboardState.addListener (this);
@@ -37,8 +44,8 @@ AutoSynthEditor::AutoSynthEditor (AutoSynthProcessor& p)
     status.setText ("Preset: " + synth.presetName, juce::dontSendNotification);
 
     setResizable (true, true);
-    setResizeLimits (600, 400, 2000, 1600);
-    setSize (900, 720);
+    setResizeLimits (800, 400, 2400, 1600);
+    setSize (1000, 720);
 }
 
 AutoSynthEditor::~AutoSynthEditor()
@@ -62,6 +69,10 @@ void AutoSynthEditor::resized()
     loadButton.setBounds (top.removeFromLeft (110));
     top.removeFromLeft (4);
     initButton.setBounds (top.removeFromLeft (60));
+    top.removeFromLeft (8);
+    wavetableButton.setBounds (top.removeFromLeft (130));
+    top.removeFromLeft (4);
+    wavetableTarget.setBounds (top.removeFromLeft (80));
     top.removeFromLeft (8);
     status.setBounds (top);
     keyboard.setBounds (r.removeFromBottom (80));
@@ -94,6 +105,31 @@ void AutoSynthEditor::savePreset()
                               const bool ok = synth.savePresetToFile (file);
                               status.setText (ok ? "Saved " + file.getFileName() : "Could not save " + file.getFullPathName(),
                                               juce::dontSendNotification);
+                          });
+}
+
+void AutoSynthEditor::loadWavetable()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Load wavetable (.wav: single cycle or Serum-style)",
+                                                   juce::File::getSpecialLocation (juce::File::userDocumentsDirectory),
+                                                   "*.wav;*.aif;*.aiff;*.flac");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              const auto file = fc.getResult();
+                              if (file == juce::File())
+                                  return;
+                              const int osc = wavetableTarget.getSelectedId() - 1;
+                              juce::String error;
+                              if (synth.loadUserWavetableFile (osc, file, error))
+                              {
+                                  const auto* t = synth.getUserWavetable (osc);
+                                  status.setText ("Osc " + juce::String (osc + 1) + ": " + t->name + " (" + juce::String (t->numFrames)
+                                                      + (t->numFrames == 1 ? " frame)" : " frames)"),
+                                                  juce::dontSendNotification);
+                              }
+                              else
+                                  status.setText ("Wavetable not loaded: " + error, juce::dontSendNotification);
                           });
 }
 
