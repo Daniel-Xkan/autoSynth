@@ -234,6 +234,127 @@ over); retriggered LFOs come from the newest voice (averaging LFOs with differen
 cancel them out); with no voice sounding the last values are held so effect tails do not jump.
 Engine-wide sources (macros, mod wheel, pitch bend, aftertouch, Free LFOs) apply directly.
 
+## Sound analysis (`analysis/`)
+
+A library (`AutoSynthAnalysis`) and command-line tool (`autosynth_analyze`) that render a preset
+offline and describe how it sounds in compact JSON, or compare it with a reference recording.
+It is groundwork for phase 4, where the AI hears its own result; nothing in the plugin or the AI
+layer uses it yet.
+
+### Command line
+
+```sh
+build/autosynth_analyze render  presets/wobble_bass.json --note 36 --hold 1.5 --tail 1.0
+build/autosynth_analyze wav     my_reference.wav
+build/autosynth_analyze compare presets/vowel_pad.json my_reference.wav --note auto
+```
+
+| Option | Meaning (default) |
+|--------|-------------------|
+| `--note N` | MIDI note (60). In `compare`, `--note auto` renders the note nearest the reference's pitch |
+| `--velocity V` | 1–127 (100) |
+| `--hold S`, `--tail S` | seconds until note-off (1.5), seconds rendered after it (1.5) |
+| `--rate HZ` | render sample rate (48000) |
+| `--phrase P` | several notes instead of one: `"60@0+0.5,64@0.5+0.5/90"` = note@start+length[/velocity], in seconds |
+| `--wav FILE` | also save the rendered audio |
+| `--compact` | one-line JSON |
+| `--out FILE` | write the JSON to a file instead of stdout |
+
+`-` as the preset renders the Init patch. The reference can be any WAV/AIFF/FLAC file at any sample
+rate; mono files are treated as centred. Render the patch long enough for its release to finish
+(`--tail`), or the release is reported as a lower bound.
+
+### Analysis JSON
+
+```json
+{
+  "format": "autosynth-analysis", "version": 1,
+  "source": { "kind": "preset render", "preset": "Wobble Bass", "notes": [{ "note": 36, "velocity": 100, "start_s": 0.0, "length_s": 1.5 }], "tail_s": 1.0, "sample_rate": 48000.0 },
+  "duration_s": 2.5, "silent": false,
+  "summary": "warm, tonal, no clear pitch, instant attack, short release, mono, animated, -23 LUFS",
+  "measurements": {
+    "centroid_hz": { "value": 741.0, "unit": "Hz", "label": "brightness: spectral centroid" },
+    "pitch_hz": { "value": 261.58, "unit": "Hz", "label": "pitch: median fundamental frequency", "note": "C4" },
+    ...
+  }
+}
+```
+
+Every measurement is `{value, unit, label}`; `value` is `null` when it does not apply (e.g. the
+pitch of noise). `pitch_hz` adds the note name, and `release_s` adds a `note` when the sound was
+still audible at the end of the clip.
+
+| Id | Unit | What it measures |
+|----|------|------------------|
+| `loudness_lufs` | LUFS | integrated loudness, ITU-R BS.1770-4 (K-weighted, 400 ms blocks, absolute and relative gates) |
+| `rms_db`, `peak_db` | dBFS | RMS of the audible span (louder channel) and sample peak |
+| `centroid_hz` | Hz | brightness: magnitude-weighted spectral centroid, energy-weighted over time |
+| `rolloff_hz` | Hz | frequency below which 85% of the energy lies (low for bass-heavy sounds even when the centroid is high) |
+| `flatness` | 0..1 | noisiness: spectral flatness, ~0 for tones, ~0.56 for white noise |
+| `attack_s` | s | time from 10% to 90% of the peak level |
+| `release_s` | s | from the last moment within 12 dB of the peak until 52 dB below the peak |
+| `width` | 0..1 | side / (mid + side) energy: 0 mono, 0.5 one-sided or uncorrelated, 1 out of phase |
+| `correlation` | -1..1 | left/right correlation (0 when one side is silent) |
+| `balance` | -1..1 | -1 all left, +1 all right |
+| `pitch_hz` | Hz | median fundamental (YIN) over pitched frames; null if under 25% of the sound is pitched |
+| `pitch_clarity` | 0..1 | fraction of audible frames with a clear pitch |
+| `pitch_movement_cents`, `pitch_range_cents` | cents | standard deviation around the median; 5th–95th percentile range |
+| `amp_movement_db` | dB | volume movement between attack and release (straight-line trend removed, so a steady decay is not movement) |
+| `brightness_movement_oct` | oct | standard deviation of the centroid over time (filter sweeps, wobble, wavetable motion) |
+| `spectral_flux` | 0..1 | average frame-to-frame spectral change (noise and fast modulation read high) |
+
+### Comparison JSON
+
+`compare` renders the patch, analyses both and reports per-measurement gaps. `diff` is always
+*reference minus patch*, so it says which way to move the patch. Frequencies also get `diff_oct`,
+pitch gets `diff_cents`. A gap is `significant` when it exceeds a just-noticeable threshold for that
+measurement; `summary` lists the significant hints, biggest first.
+
+```json
+{
+  "format": "autosynth-comparison", "version": 1,
+  "patch": { "kind": "preset render", ... }, "reference": { "kind": "audio file", "file": "ref.wav", ... },
+  "diff_is": "reference minus patch",
+  "summary": ["reference has a faster attack (0.050 vs 0.513 s)", "reference is brighter (+0.45 oct: 3397 vs 2483 Hz)", ...],
+  "gaps": {
+    "centroid_hz": { "patch": 2483.0, "reference": 3397.0, "diff": 914.0, "unit": "Hz", "diff_oct": 0.45, "significant": true, "hint": "reference is brighter (+0.45 oct: 3397 vs 2483 Hz)" },
+    "width": { "patch": 0.222, "reference": 0.207, "diff": -0.015, "unit": "0..1", "significant": false, "hint": "close match" },
+    ...
+  }
+}
+```
+
+### Library API
+
+```cpp
+#include "analysis/AnalysisJson.h"   // also pulls in OfflineRender.h, SoundFeatures.h, Comparison.h
+using namespace autosynth::analysis;
+
+AudioClip clip = renderPreset (preset, RenderSettings::singleNote (60, 100, 1.5, 1.5));
+SoundFeatures f = analyse (clip);                       // plain struct, NaN = not available
+AudioClip ref;  juce::String err;  readAudioFile (file, ref, err);
+ComparisonResult c = compare (f, analyse (ref));        // c.summary, c.gaps
+juce::String json = toJsonString (analysisToVar (f));
+```
+
+Link `AutoSynthAnalysis` from CMake. The functions allocate and run the engine on the calling
+thread, so call them from any thread except the audio thread; they share no state, so several can
+run in parallel. Rendering drives `SynthEngine` directly (no plugin wrapper, message manager or GUI)
+and is deterministic.
+
+### Simplifications
+
+- Loudness uses the RBJ-cookbook K-weighting (as pyloudnorm does) rather than the standard's
+  fixed 48 kHz coefficients: within about 0.1 dB at common sample rates. Clips under 400 ms are
+  measured as one block.
+- Attack and release are read from the overall level envelope; for a sound whose loudest moment
+  comes late (e.g. a swell from an LFO) the attack runs to that moment. Release is defined from the
+  signal alone (no note-off), so a render and a recording are measured the same way.
+- Pitch is the strongest periodicity. Layered intervals (e.g. an oscillator a fifth up), heavy
+  unison or chorus can make it report the upper note or the common sub-octave, and pitches below
+  30 Hz are not detected.
+- Measurements describe the clip as a whole (one note or phrase), not each note of a phrase.
+
 ## Layout
 
 ```
@@ -245,6 +366,7 @@ source/effects/   EffectsChain
 source/preset/    Preset JSON read/write
 source/plugin/    JUCE AudioProcessor and the test editor
 tools/            autosynth_param_export, autosynth_render
+analysis/         Sound analysis library, autosynth_analyze tool and its tests
 tests/            Catch2 tests (run through CTest)
 params/           Generated parameter list JSON (committed)
 presets/          Example presets

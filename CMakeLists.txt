@@ -93,3 +93,6 @@ if(AUTOSYNTH_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# Sound analysis library and autosynth_analyze tool (analysis/).
+add_subdirectory(analysis)
