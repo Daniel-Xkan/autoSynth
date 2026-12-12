@@ -78,6 +78,9 @@ public:
     // finishes, a successful turn becomes the pending proposal (replacing any earlier one)
     // and `onDone` is called through the dispatcher.
     bool sendPrompt (const juce::String& text, std::function<void (const TurnResult&)> onDone);
+    // Same, but the model starts from `startPatch` instead of workingBase() (e.g. "start from
+    // Init" in the chat panel). The proposal is still the difference from the live patch.
+    bool sendPrompt (const juce::String& text, std::vector<float> startPatch, std::function<void (const TurnResult&)> onDone);
     void cancel();
     bool isBusy() const noexcept { return busy.load(); }
     void waitUntilIdle();

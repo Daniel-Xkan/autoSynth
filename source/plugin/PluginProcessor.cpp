@@ -1,6 +1,7 @@
 #include "plugin/PluginProcessor.h"
 
 #include "plugin/PluginEditor.h"
+#include "ui/EditorSession.h"
 
 namespace autosynth
 {
@@ -71,6 +72,19 @@ AutoSynthProcessor::AutoSynthProcessor()
     }
 }
 
+AutoSynthProcessor::~AutoSynthProcessor()
+{
+    editorSession.reset();  // stops a running AI turn before the parameters go away
+}
+
+ui::EditorSession& AutoSynthProcessor::getEditorSession()
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    if (editorSession == nullptr)
+        editorSession = std::make_unique<ui::EditorSession> (*this);
+    return *editorSession;
+}
+
 bool AutoSynthProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto out = layouts.getMainOutputChannelSet();
@@ -82,6 +96,8 @@ void AutoSynthProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     for (size_t i = 0; i < rawValues.size(); ++i)
         engine.setParameter ((int) i, rawValues[i]->load());
     engine.prepare (sampleRate, samplesPerBlock);
+    currentSampleRate = sampleRate;
+    cpuLoad.store (0.0f);
 }
 
 void AutoSynthProcessor::pushUiMidi (const juce::MidiMessage& m) noexcept
@@ -101,6 +117,7 @@ void AutoSynthProcessor::pushUiMidi (const juce::MidiMessage& m) noexcept
 void AutoSynthProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    const auto startTicks = juce::Time::getHighResolutionTicks();
 
     for (size_t i = 0; i < rawValues.size(); ++i)
         engine.setParameter ((int) i, rawValues[i]->load (std::memory_order_relaxed));
@@ -126,6 +143,14 @@ void AutoSynthProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     }
 
     engine.process (buffer, midi);
+
+    if (const int n = buffer.getNumSamples(); n > 0 && currentSampleRate > 0.0)
+    {
+        const double used = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - startTicks);
+        const float load = (float) (used * currentSampleRate / n);
+        const float prev = cpuLoad.load (std::memory_order_relaxed);
+        cpuLoad.store (prev + 0.05f * (load - prev), std::memory_order_relaxed);
+    }
 }
 
 //==============================================================================

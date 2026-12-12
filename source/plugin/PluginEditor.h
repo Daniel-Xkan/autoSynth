@@ -4,12 +4,18 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include <memory>
+
 namespace autosynth
 {
+namespace ui
+{
+class EditorRoot;
+}
 
-// Test editor only: JUCE's generic parameter editor, preset buttons, a test-note
-// button and an on-screen keyboard. The real UI comes in a later phase.
-class AutoSynthEditor : public juce::AudioProcessorEditor, private juce::MidiKeyboardState::Listener
+// The plugin window: the designed editor (ui::EditorRoot, 1440 x 840) scaled to the window.
+// Resizable with the design's aspect ratio.
+class AutoSynthEditor : public juce::AudioProcessorEditor
 {
 public:
     explicit AutoSynthEditor (AutoSynthProcessor&);
@@ -18,21 +24,11 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-private:
-    void handleNoteOn (juce::MidiKeyboardState*, int channel, int note, float velocity) override;
-    void handleNoteOff (juce::MidiKeyboardState*, int channel, int note, float velocity) override;
-    void savePreset();
-    void loadPreset();
+    ui::EditorRoot& root() noexcept { return *content; }
 
-    AutoSynthProcessor& synth;
-    juce::GenericAudioProcessorEditor generic;
-    juce::MidiKeyboardState keyboardState;
-    juce::MidiKeyboardComponent keyboard { keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard };
-    juce::TextButton testNote { "Test note (hold)" }, saveButton { "Save preset..." }, loadButton { "Load preset..." },
-        initButton { "Init" };
-    juce::Label status;
-    std::unique_ptr<juce::FileChooser> chooser;
-    bool testNoteDown = false;
+private:
+    std::unique_ptr<ui::EditorRoot> content;
+    std::unique_ptr<juce::TooltipWindow> tooltips;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AutoSynthEditor)
 };

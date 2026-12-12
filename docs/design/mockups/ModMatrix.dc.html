@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Drag-to-modulate and mod matrix</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#E7E4DD}
+a{color:#141414}a:hover{color:#C8371B}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #F2F0EB; color: #141414; font-family: Barlow, sans-serif; font-variant-numeric: tabular-nums; border: 1px solid #141414; display: flex; flex-direction: column">
+<div style="display: flex; align-items: baseline; gap: 20px; padding: 22px 28px 18px; border-bottom: 1px solid #141414">
+<h1 style="margin: 0; font-size: 24px; font-weight: 500; letter-spacing: -0.01em">Drag to modulate</h1>
+<span style="font-size: 14px; color: #5E5C57">Any source (envelope, LFO, velocity, mod wheel, aftertouch, macro) can be dropped on any knob.</span>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: 1px solid #C9C6BF">
+<sc-for list="{{steps}}" as="s" hint-placeholder-count="3">
+<div style="padding: 20px 28px 22px; border-right: 1px solid #C9C6BF; display: flex; flex-direction: column; gap: 10px">
+<div style="height: 112px; display: flex; align-items: center; gap: 28px">
+<span style="font-size: 13px; padding: 5px 10px; border: 1px solid {{s.chipBd}}; color: {{s.chipFg}}; background: {{s.chipBg}}">LFO 1</span>
+<svg width="88" height="88" viewBox="0 0 44 44" role="img" aria-label="Filter cutoff knob">
+<circle cx="22" cy="22" r="21" fill="none" stroke="{{s.halo}}" stroke-width="0.6" stroke-dasharray="1.5 1.5"></circle>
+<circle cx="22" cy="22" r="15" fill="none" stroke="#C9C6BF" stroke-width="1.2" stroke-dasharray="70.7 200" transform="rotate(135 22 22)"></circle>
+<circle cx="22" cy="22" r="15" fill="none" stroke="#141414" stroke-width="1.6" stroke-dasharray="38.9 999" transform="rotate(135 22 22)"></circle>
+<circle cx="22" cy="22" r="18.5" fill="none" stroke="#2449A6" stroke-width="1.4" stroke-dasharray="{{s.ring}}" transform="rotate(283.5 22 22)"></circle>
+<line x1="22" y1="22" x2="23.9" y2="10.2" stroke="#141414" stroke-width="1.2"></line>
+<circle cx="22" cy="22" r="1.6" fill="#141414"></circle>
+</svg>
+</div>
+<div style="font-size: 16px; font-weight: 500">{{s.title}}</div>
+<div style="font-size: 14px; line-height: 1.5; color: #5E5C57">{{s.body}}</div>
+</div>
+</sc-for>
+</div>
+
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 28px">
+<div style="display: flex; align-items: center; height: 56px">
+<span style="font-size: 16px; font-weight: 500">Mod matrix</span>
+<span style="font-size: 13px; color: #5E5C57; margin-left: 16px">Same routes as the blue arcs on the knobs. Edit in either place.</span>
+<button style="margin-left: auto; height: 32px; padding: 0 14px; border: 1px solid #141414; border-radius: 2px; background: transparent; font: 13px Barlow, sans-serif">Add route</button>
+</div>
+<table style="width: 100%; border-collapse: collapse; font-size: 14px">
+<thead>
+<tr style="border-top: 1px solid #141414; border-bottom: 1px solid #141414; font-size: 12px; color: #5E5C57; text-align: left">
+<th style="font-weight: 500; padding: 8px 0; width: 130px">Source</th><th style="font-weight: 500; width: 210px">Destination</th><th style="font-weight: 500; width: 250px">Amount</th><th style="font-weight: 500; width: 130px">Scaled by</th><th style="font-weight: 500; width: 110px">Curve</th><th style="font-weight: 500; width: 70px">On</th><th style="font-weight: 500; text-align: right">Added by</th>
+</tr>
+</thead>
+<tbody>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="5">
+<tr style="border-bottom: 1px solid #DEDBD4; height: 44px">
+<td style="color: #2449A6; font-weight: 500">{{r.src}}</td>
+<td>{{r.dst}}</td>
+<td><span style="display: flex; align-items: center; gap: 12px"><span style="position: relative; width: 150px; height: 1px; background: #C9C6BF"><span style="position: absolute; left: 75px; top: -5px; width: 1px; height: 11px; background: #141414"></span><span style="position: absolute; top: -1px; height: 3px; background: #2449A6; left: {{r.l}}px; width: {{r.w}}px"></span></span><span>{{r.amt}}</span></span></td>
+<td style="color: #5E5C57">{{r.via}}</td>
+<td style="color: #5E5C57">{{r.curve}}</td>
+<td><span style="display: inline-block; width: 12px; height: 12px; border: 1px solid #141414; background: #141414"></span></td>
+<td style="text-align: right; color: {{r.tagC}}">{{r.tag}}</td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const row = (src, dst, a, via, curve, ai) => ({ src, dst, via, curve,
+      amt: (a > 0 ? '+' : '−') + Math.round(Math.abs(a) * 100) + '%',
+      l: a >= 0 ? 75 : 75 + a * 75, w: Math.abs(a) * 75,
+      tag: ai ? 'AI, this session' : 'You', tagC: ai ? '#C8371B' : '#5E5C57' });
+    return {
+      steps: [
+        { title: 'Grab a source', body: 'Press and drag a source. Every knob that can take modulation gets a dotted outline.', chipBd: '#141414', chipFg: '#F2F0EB', chipBg: '#141414', halo: '#2449A6', ring: '0 999' },
+        { title: 'Drop it on a knob', body: 'A route is added at +25% and a blue arc appears outside the knob, showing the range it moves through.', chipBd: '#C9C6BF', chipFg: '#5E5C57', chipBg: 'transparent', halo: 'none', ring: '22 999' },
+        { title: 'Drag the arc to set depth', body: 'Drag up or down for depth; past zero it goes negative. Right-click the arc for bipolar, curve or remove.', chipBd: '#C9C6BF', chipFg: '#5E5C57', chipBg: 'transparent', halo: 'none', ring: '40 999' }
+      ],
+      rows: [
+        row('LFO 1', 'Filter 1 cutoff', 0.18, '—', 'Linear', true),
+        row('ENV 2', 'OSC 1 position', 0.4, '—', 'Exponential', false),
+        row('Velocity', 'Filter 1 cutoff', 0.12, '—', 'Linear', false),
+        row('Mod wheel', 'LFO 1 rate', 0.5, '—', 'Linear', false),
+        row('LFO 2', 'OSC 1 pan', -0.3, 'Mod wheel', 'Bipolar', false)
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

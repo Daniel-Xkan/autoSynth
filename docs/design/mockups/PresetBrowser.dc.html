@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Preset browser</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#E7E4DD}
+a{color:#141414}a:hover{color:#C8371B}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #F2F0EB; color: #141414; font-family: Barlow, sans-serif; font-variant-numeric: tabular-nums; border: 1px solid #141414; display: flex; flex-direction: column">
+<div style="height: 60px; flex: none; display: flex; align-items: stretch; border-bottom: 1px solid #141414">
+<div style="width: 220px; box-sizing: border-box; padding: 0 24px; display: flex; align-items: center; border-right: 1px solid #C9C6BF; font-size: 17px; font-weight: 500">Presets</div>
+<label for="q" style="flex: 1; display: flex; align-items: center; gap: 12px; padding: 0 24px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#141414" stroke-width="1.5" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg>
+<input id="q" value="soft evolving pad" style="flex: 1; border: 0; outline: none; background: transparent; color: #141414; font: 16px Barlow, sans-serif">
+<span style="font-size: 12px; color: #5E5C57">Searches names and descriptions</span>
+</label>
+<a href="Main.dc.html" style="display: flex; align-items: center; padding: 0 24px; border-left: 1px solid #C9C6BF; text-decoration: none; font-size: 14px">Close</a>
+</div>
+<div style="flex: 1; min-height: 0; display: flex">
+<nav aria-label="Filters" style="width: 220px; box-sizing: border-box; padding: 20px 24px; border-right: 1px solid #C9C6BF; display: flex; flex-direction: column; gap: 22px">
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="3">
+<div style="display: flex; flex-direction: column; gap: 2px">
+<span style="font-size: 12px; color: #5E5C57; margin-bottom: 4px">{{g.t}}</span>
+<sc-for list="{{g.items}}" as="i" hint-placeholder-count="5">
+<span style="display: flex; align-items: center; gap: 10px; font-size: 14px; padding: 4px 0; color: {{i.fg}}"><span style="width: 10px; height: 10px; border: 1px solid #141414; background: {{i.box}}"></span>{{i.n}}<span style="margin-left: auto; font-size: 12px; color: #5E5C57">{{i.c}}</span></span>
+</sc-for>
+</div>
+</sc-for>
+</nav>
+<div style="flex: 1; min-width: 0; padding: 0 24px">
+<table style="width: 100%; border-collapse: collapse; font-size: 14px">
+<thead>
+<tr style="border-bottom: 1px solid #141414; font-size: 12px; color: #5E5C57; text-align: left">
+<th style="font-weight: 500; padding: 12px 0 8px; width: 190px">Name</th><th style="font-weight: 500; width: 70px">Type</th><th style="font-weight: 500">Character</th><th style="font-weight: 500; width: 76px; text-align: right">Source</th>
+</tr>
+</thead>
+<tbody>
+<sc-for list="{{presets}}" as="p" hint-placeholder-count="10">
+<tr style="border-bottom: 1px solid #DEDBD4; height: 44px; background: {{p.bg}}; color: {{p.fg}}">
+<td style="font-weight: 500">{{p.n}}</td>
+<td style="color: {{p.fg2}}">{{p.c}}</td>
+<td style="color: {{p.fg2}}">{{p.tags}}</td>
+<td style="text-align: right; font-size: 13px; color: {{p.sc}}">{{p.src}}</td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+<aside style="width: 330px; box-sizing: border-box; padding: 24px; border-left: 1px solid #141414; display: flex; flex-direction: column; gap: 14px">
+<span style="font-size: 12px; color: #5E5C57">Pad, factory</span>
+<span style="font-size: 24px; font-weight: 500; letter-spacing: -0.01em">Glass Cathedral</span>
+<svg width="100%" height="64" viewBox="0 0 280 64" preserveAspectRatio="none" role="img" aria-label="Level of a rendered test note over four seconds"><path d="M0 63.5H280" stroke="#C9C6BF"></path><path d="M70 0V64M140 0V64M210 0V64" stroke="#E3E0D9"></path><path d="M0 62 C40 62 60 14 110 12 S220 18 240 22 L280 62" fill="none" stroke="#141414" stroke-width="1.5"></path></svg>
+<div style="font-size: 15px; line-height: 1.5; color: #2B2A27">Two detuned glassy wavetables, slowly scanned by envelope 2, through a band-pass that LFO 1 sweeps. Long attack; the shimmer comes from a large reverb.</div>
+<span style="font-size: 12px; color: #5E5C57">Description written by Claude from the patch. <a href="Main.dc.html">Explain in detail</a></span>
+<table style="border-collapse: collapse; font-size: 13px; border-top: 1px solid #C9C6BF">
+<tbody>
+<sc-for list="{{traits}}" as="t" hint-placeholder-count="3">
+<tr style="border-bottom: 1px solid #DEDBD4"><td style="padding: 6px 0; color: #5E5C57">{{t.k}}</td><td style="text-align: right">{{t.v}}</td></tr>
+</sc-for>
+</tbody>
+</table>
+<div style="flex: 1"></div>
+<button style="height: 40px; border: 0; border-radius: 2px; background: #141414; color: #F2F0EB; font: 500 14px Barlow, sans-serif">Load</button>
+<button style="height: 40px; border: 1px solid #141414; border-radius: 2px; background: transparent; color: #141414; font: 500 14px Barlow, sans-serif">Load and ask Claude to change it</button>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const it = (n, c, on) => ({ n, c, box: on ? '#141414' : 'transparent', fg: '#141414' });
+    const p = (n, c, tags, src, sel) => ({ n, c, tags, src,
+      sc: src === 'Claude' ? '#C8371B' : '#5E5C57', bg: sel ? '#141414' : 'transparent', fg: sel ? '#F2F0EB' : '#141414', fg2: sel ? '#D6D3CC' : '#5E5C57' });
+    return {
+      groups: [
+        { t: 'Type', items: [it('Pad', 64, true), it('Bass', 82), it('Lead', 57), it('Pluck', 40), it('Keys', 31), it('FX', 22)] },
+        { t: 'Character', items: [it('Evolving', 18, true), it('Warm', 41), it('Dark', 36), it('Wide', 29)] },
+        { t: 'Source', items: [it('Factory', 280), it('Yours', 12), it('Made with Claude', 4)] }
+      ],
+      presets: [
+        p('Glass Cathedral', 'Pad', 'evolving, airy, wide, shimmer', 'Factory', true),
+        p('Warm Air Pad', 'Pad', 'warm, detuned, slow attack, airy', 'Claude', false),
+        p('Tidal Drift', 'Pad', 'evolving, dark, slow filter sweep', 'Factory', false),
+        p('Cloud Choir', 'Pad', 'formant, vocal, soft', 'Factory', false),
+        p('Slow Bloom', 'Pad', 'evolving, warm, long release', 'Yours', false),
+        p('Frozen Lake', 'Pad', 'cold, glassy, sparse', 'Factory', false),
+        p('Sunset Strings', 'Pad', 'analog, warm, ensemble', 'Claude', false),
+        p('Night Bus', 'Pad', 'dark, lo-fi, wobble', 'Yours', false),
+        p('Aurora Sweep', 'Pad', 'bright, wide, moving', 'Factory', false),
+        p('Low Tide', 'Pad', 'evolving, sub-heavy, slow', 'Factory', false)
+      ],
+      traits: [{ k: 'Brightness', v: '0.42' }, { k: 'Attack', v: '1.1 s' }, { k: 'Stereo width', v: '0.88' }]
+    };
+  }
+}
+</script>
+</body>
+</html>

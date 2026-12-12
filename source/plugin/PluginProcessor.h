@@ -7,16 +7,21 @@
 
 #include <array>
 #include <atomic>
+#include <memory>
 #include <vector>
 
 namespace autosynth
 {
+namespace ui
+{
+class EditorSession;
+}
 
 class AutoSynthProcessor : public juce::AudioProcessor
 {
 public:
     AutoSynthProcessor();
-    ~AutoSynthProcessor() override = default;
+    ~AutoSynthProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -64,6 +69,14 @@ public:
     juce::AudioProcessorValueTreeState& getState() noexcept { return apvts; }
     juce::String presetName { "Init" };
 
+    // Share of the block's duration spent in processBlock (0..1, smoothed), for the header's
+    // CPU readout. Written by the audio thread as a relaxed atomic; no locks.
+    float getCpuLoad() const noexcept { return cpuLoad.load (std::memory_order_relaxed); }
+
+    // Editor state that outlives editor windows (AI conversation, proposals, preset bookkeeping).
+    // Message thread only; created on first use.
+    ui::EditorSession& getEditorSession();
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
@@ -71,6 +84,9 @@ private:
     std::vector<std::atomic<float>*> rawValues;
     std::vector<juce::RangedAudioParameter*> params;
     SynthEngine engine;
+    std::atomic<float> cpuLoad { 0.0f };
+    double currentSampleRate = 44100.0;
+    std::unique_ptr<ui::EditorSession> editorSession;
 
     static constexpr int kUiFifoSize = 256;
     juce::AbstractFifo uiFifo { kUiFifoSize };

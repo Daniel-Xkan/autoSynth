@@ -1,0 +1,813 @@
+#include "ui/MainPage.h"
+
+#include "dsp/Wavetable.h"
+#include "plugin/PluginProcessor.h"
+#include "ui/Fonts.h"
+#include "ui/Format.h"
+#include "ui/LookAndFeel.h"
+
+namespace autosynth::ui
+{
+
+namespace
+{
+// Wavetable import comes with the engine upgrades (loadUserWavetableFile, 0-based oscillator).
+// Detected at compile time so this page builds on branches with or without it.
+template <typename P>
+constexpr bool canImportWavetables()
+{
+    return requires (P& p, const juce::File& f, juce::String& e) { p.loadUserWavetableFile (0, f, e); };
+}
+
+template <typename P>
+bool importWavetable (P& p, int oscillator, const juce::File& f, juce::String& error)
+{
+    if constexpr (canImportWavetables<P>())
+        return p.loadUserWavetableFile (oscillator, f, error);
+    else
+    {
+        juce::ignoreUnused (p, oscillator, f);
+        error = "Wavetable import is not available in this build.";
+        return false;
+    }
+}
+
+float normOf (UiContext& ctx, int i, bool shown = true)
+{
+    const auto* s = ctx.spec (i);
+    if (s == nullptr)
+        return 0.0f;
+    return juce::jlimit (0.0f, 1.0f, s->toNormalised (shown ? ctx.view.shown (i) : ctx.view.value (i)));
+}
+
+int find (const juce::String& id) { return findParamIndex (id.toStdString()); }
+
+constexpr int kPadTop = 14, kPadSide = 16, kPadBottom = 12, kHeader = 14, kGap = 10;
+} // namespace
+
+//==============================================================================
+SectionPanel::SectionPanel (UiContext& c, const Section& s) : ctx (c), sec (s)
+{
+    if (sec.enableParam >= 0)
+    {
+        enable = std::make_unique<OnSquare> (ctx, sec.enableParam, 9.0f);
+        addAndMakeVisible (*enable);
+    }
+    if (sec.menuParam >= 0)
+    {
+        menu = std::make_unique<MenuLabel> (ctx, sec.menuParam, 13.0f);
+        addAndMakeVisible (*menu);
+    }
+    for (const auto& slot : sec.slots)
+        addAndMakeVisible (cells.add (new SlotCell (ctx, slot)));
+}
+
+bool SectionPanel::active() const
+{
+    return sec.enableParam < 0 || ctx.view.shown (sec.enableParam) > 0.5f;
+}
+
+juce::Rectangle<int> SectionPanel::layoutHeader (juce::Rectangle<int> area)
+{
+    auto row = area.removeFromTop (kHeader);
+    int x = row.getX();
+    if (enable)
+    {
+        enable->setBounds (x - 2, row.getY(), 13, kHeader);
+        x += 17;
+    }
+    titleArea = { x, row.getY(), 120, kHeader };
+    if (menu)
+    {
+        const int w = juce::jmin (row.getWidth() / 2, (int) menu->idealWidth() + 4);
+        menu->setBounds (row.getRight() - w, row.getY() - 3, w, kHeader + 6);
+    }
+    area.removeFromTop (kGap);
+    return area;
+}
+
+void SectionPanel::layoutGrid (juce::Rectangle<int> area, int columns, int rowGap)
+{
+    const float colW = (float) area.getWidth() / (float) columns;
+    for (int i = 0; i < cells.size(); ++i)
+    {
+        const int col = i % columns, row = i / columns;
+        cells[i]->setBounds ((int) std::round (area.getX() + col * colW), area.getY() + row * (Knob::cellHeight + rowGap), (int) colW,
+                             Knob::cellHeight);
+    }
+}
+
+void SectionPanel::paint (juce::Graphics& g)
+{
+    drawSectionLabel (g, ctx.theme(), sec.title, titleArea.toFloat());
+}
+
+void SectionPanel::update()
+{
+    // Off modules are drawn faint; a proposal that turns one on shows it at full strength.
+    setAlpha (active() ? 1.0f : 0.45f);
+    if (menu)
+    {
+        const auto r = menu->getBounds();
+        const int w = juce::jmin (getWidth() / 2, (int) menu->idealWidth() + 4);
+        menu->setBounds (r.getRight() - w, r.getY(), w, r.getHeight());
+        menu->repaint();
+    }
+    if (enable)
+        enable->repaint();
+    for (auto* c : cells)
+        c->update();
+    repaint();
+}
+
+//==============================================================================
+// Stacked wavetable frames: 9 frames back to front, the current frame heavy ink.
+class WavetableView final : public juce::Component
+{
+public:
+    WavetableView (UiContext& c, int tableParam, int positionParam, int enableParam)
+        : ctx (c), table (tableParam), position (positionParam), enable (enableParam)
+    {
+        setInterceptsMouseClicks (false, false);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ctx.theme();
+        const float sx = (float) getWidth() / 260.0f, sy = (float) getHeight() / 86.0f;
+        g.setColour (t.rule);
+        g.fillRect (0.0f, 85.0f * sy, (float) getWidth(), 1.0f);
+
+        const auto& bank = WavetableBank::get();
+        int tbl = table >= 0 ? (int) std::lround (ctx.view.shown (table)) : 0;
+        if (tbl < 0 || tbl >= bank.numTables())
+            tbl = 0;  // e.g. a user wavetable: draw the default shapes
+        const float pos = position >= 0 ? ctx.view.value (position) : 0.0f;
+        const bool on = enable < 0 || ctx.view.shown (enable) > 0.5f;
+        const int sel = (int) std::lround (pos * 8.0f);
+        for (int f = 8; f >= 0; --f)
+        {
+            const int frameIndex = (int) std::lround ((float) f / 8.0f * (float) (WavetableBank::kNumFrames - 1));
+            const float* data = bank.frame (tbl, 4, frameIndex);
+            float peak = 1.0e-6f;
+            for (int i = 0; i < WavetableBank::kFrameSize; i += 16)
+                peak = juce::jmax (peak, std::abs (data[i]));
+            juce::Path p;
+            constexpr int points = 64;
+            for (int i = 0; i <= points; ++i)
+            {
+                const float x = (float) i / points;
+                const float y = data[juce::jmin (WavetableBank::kFrameSize - 1, (int) (x * WavetableBank::kFrameSize))] / peak;
+                const juce::Point<float> pt ((8.0f + (float) f * 7.0f + x * 196.0f) * sx, (58.0f - (float) f * 5.0f - y * 20.0f) * sy);
+                if (i == 0)
+                    p.startNewSubPath (pt);
+                else
+                    p.lineTo (pt);
+            }
+            const bool heavy = f == sel && on;
+            g.setColour (heavy ? t.ink : t.dim);
+            g.strokePath (p, juce::PathStrokeType (heavy ? 1.75f : 0.75f));
+        }
+    }
+
+private:
+    UiContext& ctx;
+    int table, position, enable;
+};
+
+// Filter response on a light grid (approximate analog prototypes for each type).
+class FilterCurve final : public juce::Component
+{
+public:
+    FilterCurve (UiContext& c, const juce::String& prefix) : ctx (c)
+    {
+        type = find (prefix + "type");
+        cutoff = find (prefix + "cutoff");
+        reso = find (prefix + "resonance");
+        enable = find (prefix + "enable");
+        setInterceptsMouseClicks (false, false);
+    }
+
+    static float magnitudeDb (int type, float f, float fc, float q)
+    {
+        const float w = f / fc;
+        auto lp2 = [&] { return 1.0f / std::sqrt (juce::square (1.0f - w * w) + juce::square (w / q)); };
+        auto hp2 = [&] { return (w * w) / std::sqrt (juce::square (1.0f - w * w) + juce::square (w / q)); };
+        auto bp2 = [&] { return (w / q) / std::sqrt (juce::square (1.0f - w * w) + juce::square (w / q)); };
+        float m = 1.0f;
+        switch (type)
+        {
+            case 0: m = lp2(); break;
+            case 1: m = lp2() * lp2(); break;
+            case 2: m = hp2(); break;
+            case 3: m = hp2() * hp2(); break;
+            case 4: m = bp2(); break;
+            case 5: m = bp2() * bp2(); break;
+            case 6: m = std::abs (1.0f - w * w) / std::sqrt (juce::square (1.0f - w * w) + juce::square (w / 0.7f)); break;
+            case 7: m = 0.5f + 0.5f * std::abs (std::cos (juce::MathConstants<float>::pi * f / fc)) * (0.5f + q * 0.1f); break;
+            case 8: m = 0.5f + 0.5f * std::abs (std::sin (juce::MathConstants<float>::pi * f / fc)) * (0.5f + q * 0.1f); break;
+            default:
+            {
+                // Formant: three vowel-like peaks around the cutoff.
+                m = 0.15f;
+                for (float k : { 0.8f, 1.4f, 3.0f })
+                    m += 0.6f / (1.0f + juce::square ((f - fc * k) / (fc * 0.12f * k)));
+                break;
+            }
+        }
+        return 20.0f * std::log10 (juce::jmax (m, 1.0e-4f));
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ctx.theme();
+        const float sx = (float) getWidth() / 300.0f, sy = (float) getHeight() / 56.0f;
+        g.setColour (t.grid);
+        g.fillRect (0.0f, 22.0f * sy, (float) getWidth(), 1.0f);
+        for (float x : { 75.0f, 150.0f, 225.0f })
+            g.fillRect (x * sx, 0.0f, 1.0f, (float) getHeight());
+        const int ty = type >= 0 ? (int) std::lround (ctx.view.shown (type)) : 1;
+        const float fc = cutoff >= 0 ? ctx.view.shown (cutoff) : 1000.0f;
+        const float q = 0.707f + (reso >= 0 ? ctx.view.shown (reso) : 0.0f) * 8.0f;
+        juce::Path p;
+        for (int i = 0; i <= 120; ++i)
+        {
+            const float x = (float) i / 120.0f;
+            const float f = 20.0f * std::pow (1000.0f, x);
+            const float db = magnitudeDb (ty, f, fc, q);
+            const float y = juce::jlimit (1.0f, 55.0f, 22.0f - db * 0.9f);
+            if (i == 0)
+                p.startNewSubPath (x * 300.0f * sx, y * sy);
+            else
+                p.lineTo (x * 300.0f * sx, y * sy);
+        }
+        const bool pend = (type >= 0 && ctx.view.hasPending (type)) || (cutoff >= 0 && ctx.view.hasPending (cutoff))
+                          || (reso >= 0 && ctx.view.hasPending (reso));
+        g.setColour (pend ? t.red : t.ink);
+        g.strokePath (p, juce::PathStrokeType (1.5f));
+    }
+
+private:
+    UiContext& ctx;
+    int type = -1, cutoff = -1, reso = -1, enable = -1;
+};
+
+//==============================================================================
+class MainPage::OscPanel final : public SectionPanel
+{
+public:
+    OscPanel (UiContext& c, const Section& s, int oscNumber)
+        : SectionPanel (c, s), wave (c, s.menuParam, find (s.prefix + "position"), s.enableParam), osc (oscNumber)
+    {
+        addAndMakeVisible (wave);
+        if (menu != nullptr && canImportWavetables<AutoSynthProcessor>())
+        {
+            menu->extraItems = [] (juce::PopupMenu& m)
+            {
+                m.addSeparator();
+                m.addItem (1000, "Import wavetable...");
+            };
+            menu->onExtraItem = [this] (int) { importFile(); };
+        }
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (kPadSide, 0).withTrimmedTop (kPadTop).withTrimmedBottom (kPadBottom);
+        r = layoutHeader (r);
+        wave.setBounds (r.removeFromTop (86));
+        r.removeFromTop (kGap);
+        layoutGrid (r, 4, 6);
+    }
+
+    void refresh()
+    {
+        update();
+        wave.repaint();
+    }
+
+private:
+    void importFile()
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Import a wavetable (.wav)", juce::File(), "*.wav");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  const auto f = fc.getResult();
+                                  if (f == juce::File())
+                                      return;
+                                  juce::String error;
+                                  if (! importWavetable (ctx.proc, osc - 1, f, error))
+                                      juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Wavetable not imported", error);
+                              });
+    }
+
+    WavetableView wave;
+    int osc;
+    std::unique_ptr<juce::FileChooser> chooser;
+};
+
+class MainPage::SubPanel final : public SectionPanel
+{
+public:
+    using SectionPanel::SectionPanel;
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8, 0).withTrimmedTop (kPadTop).withTrimmedBottom (kPadBottom);
+        titleArea = r.removeFromTop (kHeader).withTrimmedLeft (8);
+        r.removeFromTop (8);
+        for (auto* c : cells)
+        {
+            c->setBounds (r.removeFromTop (Knob::cellHeight).withSizeKeepingCentre (Knob::cellWidth + 16, Knob::cellHeight));
+            r.removeFromTop (8);
+        }
+    }
+};
+
+class MainPage::FilterPanel final : public SectionPanel
+{
+public:
+    FilterPanel (UiContext& c, const Section& s) : SectionPanel (c, s), curve (c, s.prefix) { addAndMakeVisible (curve); }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (kPadSide, 0).withTrimmedTop (kPadTop).withTrimmedBottom (kPadBottom);
+        r = layoutHeader (r);
+        curve.setBounds (r.removeFromTop (52));
+        r.removeFromTop (kGap);
+        layoutGrid (r, 5, 0);
+    }
+
+    void refresh()
+    {
+        update();
+        curve.repaint();
+    }
+
+private:
+    FilterCurve curve;
+};
+
+//==============================================================================
+// ENV / LFO strip (selected source filled ink; chips drag onto knobs), its shape and its knobs.
+class MainPage::ModPanel final : public juce::Component
+{
+public:
+    ModPanel (UiContext& c, MainPage& o, const MainLayout& l) : ctx (c), owner (o)
+    {
+        for (const auto& e : l.envelopes)
+            sources.push_back (e);
+        for (const auto& lf : l.lfos)
+            sources.push_back (lf);
+        for (size_t i = 0; i < sources.size(); ++i)
+        {
+            auto* chip = chips.add (new Chip (*this, (int) i, sources[i].title));
+            addAndMakeVisible (chip);
+        }
+        select (0);
+    }
+
+    void select (int i)
+    {
+        if (sources.empty())
+            return;
+        selected = juce::jlimit (0, (int) sources.size() - 1, i);
+        cells.clear();
+        for (const auto& s : sources[(size_t) selected].slots)
+            addAndMakeVisible (cells.add (new SlotCell (ctx, s)));
+        resized();
+        repaint();
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (kPadSide, 0).withTrimmedTop (kPadTop).withTrimmedBottom (kPadBottom);
+        auto strip = r.removeFromTop (24);
+        stripArea = strip;
+        const float w = (float) strip.getWidth() / (float) juce::jmax (1, chips.size());
+        for (int i = 0; i < chips.size(); ++i)
+            chips[i]->setBounds ((int) std::round (strip.getX() + i * w), strip.getY(), (int) std::round (w), strip.getHeight());
+        r.removeFromTop (kGap);
+        graphArea = r.removeFromTop (52);
+        r.removeFromTop (kGap);
+        const int columns = 5;
+        const float colW = (float) r.getWidth() / columns;
+        for (int i = 0; i < cells.size(); ++i)
+            cells[i]->setBounds ((int) std::round (r.getX() + (i % columns) * colW), r.getY() + (i / columns) * Knob::cellHeight, (int) colW,
+                                 Knob::cellHeight);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ctx.theme();
+        g.setColour (t.rule);
+        g.drawRect (stripArea, 1);
+        if (sources.empty())
+            return;
+        const auto& sec = sources[(size_t) selected];
+        const float sx = (float) graphArea.getWidth() / 300.0f, sy = (float) graphArea.getHeight() / 56.0f;
+        auto pt = [&] (float x, float y) { return juce::Point<float> (graphArea.getX() + x * sx, graphArea.getY() + y * sy); };
+        juce::Path p;
+        bool pend = false;
+        auto val = [&] (const juce::String& suffix, bool normalised) -> float
+        {
+            const int i = find (sec.prefix + suffix);
+            if (i < 0)
+                return 0.0f;
+            pend = pend || ctx.view.hasPending (i);
+            return normalised ? normOf (ctx, i) : ctx.view.shown (i);
+        };
+        if (sec.prefix.startsWith ("env"))
+        {
+            g.setColour (t.rule);
+            g.fillRect (juce::Rectangle<float> (pt (0, 52.5f), pt (300, 53.5f)));
+            const float a = 6.0f + val ("attack", true) * 90.0f, d = 6.0f + val ("decay", true) * 60.0f;
+            const float s = val ("sustain", false), rel = 10.0f + val ("release", true) * 110.0f;
+            const float sy0 = 52.0f - 46.0f * s, sw = 60.0f;
+            p.startNewSubPath (pt (0, 52));
+            p.lineTo (pt (a, 6));
+            p.lineTo (pt (a + d, sy0));
+            p.lineTo (pt (a + d + sw, sy0));
+            p.lineTo (pt (juce::jmin (300.0f, a + d + sw + rel), 52));
+        }
+        else
+        {
+            g.setColour (t.rule);
+            g.fillRect (juce::Rectangle<float> (pt (0, 28), pt (300, 29)));
+            const int shape = (int) std::lround (val ("shape", false));
+            juce::Random rnd (7);
+            float held = 0.0f;
+            for (int i = 0; i <= 150; ++i)
+            {
+                const float x = (float) i / 150.0f, ph = std::fmod (x * 2.0f, 1.0f);
+                float y = 0.0f;
+                switch (shape)
+                {
+                    case 0: y = std::sin (ph * juce::MathConstants<float>::twoPi); break;
+                    case 1: y = ph < 0.5f ? 4.0f * ph - 1.0f : 3.0f - 4.0f * ph; break;
+                    case 2: y = 2.0f * ph - 1.0f; break;
+                    case 3: y = 1.0f - 2.0f * ph; break;
+                    case 4: y = ph < 0.5f ? 1.0f : -1.0f; break;
+                    case 5:
+                        if (i % 19 == 0)
+                            held = rnd.nextFloat() * 2.0f - 1.0f;
+                        y = held;
+                        break;
+                    default: y = std::sin (x * 9.0f) * 0.6f + std::sin (x * 23.0f + 1.0f) * 0.3f; break;
+                }
+                const auto q = pt (x * 300.0f, 28.0f - y * 22.0f);
+                if (i == 0)
+                    p.startNewSubPath (q);
+                else
+                    p.lineTo (q);
+            }
+        }
+        g.setColour (pend ? t.red : t.ink);
+        g.strokePath (p, juce::PathStrokeType (1.5f));
+    }
+
+    void refresh()
+    {
+        for (auto* c : cells)
+            c->update();
+        for (auto* c : chips)
+            c->repaint();
+        repaint();
+    }
+
+    struct Chip final : public juce::Component, public juce::SettableTooltipClient
+    {
+        Chip (ModPanel& o, int i, juce::String n) : owner (o), index (i), name (std::move (n))
+        {
+            setTooltip ("Drag onto any knob to modulate it");
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        }
+        void paint (juce::Graphics& g) override
+        {
+            const auto& t = owner.ctx.theme();
+            const bool sel = owner.selected == index;
+            if (sel)
+                g.fillAll (t.ink);
+            bool routed = false;
+            for (const auto& r : owner.ctx.routes.active (owner.ctx.view.values))
+                routed = routed || (r.source.equalsIgnoreCase (name) && std::abs (r.amount) > 1.0e-4f);
+            g.setColour (sel ? t.paper : (routed ? t.blue : t.text2));
+            g.setFont (fonts::barlow (12.0f));
+            g.drawText (name, getLocalBounds(), juce::Justification::centred, false);
+            if (index < owner.chips.size() - 1)
+            {
+                g.setColour (t.rule);
+                g.fillRect (getWidth() - 1, 0, 1, getHeight());
+            }
+        }
+        void mouseDown (const juce::MouseEvent&) override { owner.select (index); }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (e.getDistanceFromDragStart() < 4)
+                return;
+            if (auto* dnd = juce::DragAndDropContainer::findParentDragContainerFor (this))
+                if (! dnd->isDragAndDropActive())
+                {
+                    juce::Image img (juce::Image::ARGB, getWidth(), getHeight(), true);
+                    {
+                        juce::Graphics g (img);
+                        const auto& t = owner.ctx.theme();
+                        g.fillAll (t.ink);
+                        g.setColour (t.paper);
+                        g.setFont (fonts::barlow (12.0f));
+                        g.drawText (name, img.getBounds(), juce::Justification::centred, false);
+                    }
+                    dnd->startDragging ("modsource:" + name, this, juce::ScaledImage (img));
+                }
+        }
+        ModPanel& owner;
+        int index;
+        juce::String name;
+    };
+
+    UiContext& ctx;
+    MainPage& owner;
+    std::vector<Section> sources;
+    juce::OwnedArray<Chip> chips;
+    juce::OwnedArray<SlotCell> cells;
+    int selected = 0;
+    juce::Rectangle<int> stripArea, graphArea;
+};
+
+//==============================================================================
+class MainPage::FxPanel final : public juce::Component
+{
+public:
+    FxPanel (UiContext& c, MainPage& o, const MainLayout& l) : ctx (c), owner (o), effects (l.effects)
+    {
+        for (size_t i = 0; i < effects.size(); ++i)
+            addAndMakeVisible (tabs.add (new Tab (*this, (int) i)));
+        moreCount = 0;
+        for (const auto& g : fallbackGroups (l))
+            moreCount += (int) g.slots.size();
+        select (0);
+    }
+
+    void select (int i)
+    {
+        if (effects.empty())
+            return;
+        selected = juce::jlimit (0, (int) effects.size() - 1, i);
+        cells.clear();
+        for (const auto& s : effects[(size_t) selected].slots)
+            addAndMakeVisible (cells.add (new SlotCell (ctx, s)));
+        resized();
+        repaint();
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (kPadSide, 14);
+        auto row = r.removeFromTop (30);
+        labelArea = row.removeFromLeft (52);
+        int x = row.getX();
+        const auto font = fonts::barlow (13.0f);
+        for (auto* t : tabs)
+        {
+            const int w = (int) std::ceil (textWidth (font, effects[(size_t) t->index].title)) + 12 + 7 + 7 + 12 + 1;
+            t->setBounds (x, row.getY(), w, row.getHeight());
+            x += w;
+        }
+        tabsArea = { row.getX(), row.getY(), x - row.getX(), row.getHeight() };
+        linkArea = row.withTrimmedLeft (x - row.getX() + 16);
+
+        r.removeFromTop (12);
+        auto knobs = r.removeFromTop (Knob::cellHeight);
+        legendArea = knobs.removeFromRight (210);
+        nameArea = knobs.removeFromLeft (70);
+        for (int i = 0; i < cells.size(); ++i)
+            cells[i]->setBounds (knobs.getX() + i * 64, knobs.getY(), 64, Knob::cellHeight);
+    }
+
+    juce::String modLinkText() const
+    {
+        int n = 0;
+        for (const auto& route : ctx.routes.active (ctx.view.values))
+            n += route.source != "None" ? 1 : 0;
+        return "Mod matrix, " + juce::String (n) + (n == 1 ? " route" : " routes");
+    }
+
+    juce::Rectangle<float> modLinkBounds() const
+    {
+        const auto font = fonts::barlow (13.0f);
+        const float w = textWidth (font, modLinkText());
+        return { (float) linkArea.getRight() - w, (float) linkArea.getY(), w, (float) linkArea.getHeight() };
+    }
+
+    juce::Rectangle<float> moreLinkBounds() const
+    {
+        if (moreCount == 0)
+            return {};
+        const auto font = fonts::barlow (13.0f);
+        const auto text = moreText();
+        const float w = textWidth (font, text);
+        return { modLinkBounds().getX() - 24.0f - w, (float) linkArea.getY(), w, (float) linkArea.getHeight() };
+    }
+
+    juce::String moreText() const { return "More controls, " + juce::String (moreCount); }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = ctx.theme();
+        drawSectionLabel (g, t, "FX", labelArea.toFloat());
+        g.setColour (t.rule);
+        g.drawRect (tabsArea, 1);
+
+        const auto font = fonts::barlow (13.0f);
+        g.setFont (font);
+        auto underline = [&] (juce::Rectangle<float> b, const juce::String& text, juce::Colour c)
+        {
+            g.setColour (c);
+            g.drawText (text, b, juce::Justification::centredLeft, false);
+            g.fillRect (b.getX(), b.getCentreY() + 8.0f, b.getWidth(), 1.0f);
+        };
+        underline (modLinkBounds(), modLinkText(), t.blue);
+        if (moreCount > 0)
+            underline (moreLinkBounds(), moreText(), t.ink);
+
+        if (! effects.empty())
+        {
+            g.setColour (t.muted);
+            g.drawText (effects[(size_t) selected].title, nameArea.withHeight (40), juce::Justification::centredLeft, false);
+        }
+
+        // Legend: red = proposal not applied, blue = modulation.
+        g.setFont (fonts::barlow (12.0f));
+        auto lr = legendArea.withTrimmedLeft (legendArea.getWidth() - 210).toFloat();
+        float y = lr.getCentreY() - 15.0f;
+        for (auto [c, text] : { std::pair { t.red, "AI proposal, not applied" }, std::pair { t.blue, "Modulation" } })
+        {
+            g.setColour (c);
+            g.fillRect (lr.getX(), y + 7.0f, 18.0f, 2.0f);
+            g.setColour (t.muted);
+            g.drawText (text, juce::Rectangle<float> (lr.getX() + 26.0f, y, 180.0f, 16.0f), juce::Justification::centredLeft, false);
+            y += 22.0f;
+        }
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (modLinkBounds().contains (e.position) && ctx.openModMatrix)
+            ctx.openModMatrix();
+        else if (moreLinkBounds().contains (e.position) && ctx.openMore)
+            ctx.openMore();
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const bool link = modLinkBounds().contains (e.position) || moreLinkBounds().contains (e.position);
+        setMouseCursor (link ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    }
+
+    void refresh()
+    {
+        for (auto* c : cells)
+            c->update();
+        for (auto* tb : tabs)
+            tb->refresh();
+        repaint();
+    }
+
+    struct Tab final : public juce::Component
+    {
+        Tab (FxPanel& o, int i) : owner (o), index (i)
+        {
+            const auto& sec = owner.effects[(size_t) index];
+            if (sec.enableParam >= 0)
+            {
+                square = std::make_unique<OnSquare> (owner.ctx, sec.enableParam, 7.0f);
+                addAndMakeVisible (*square);
+            }
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+        void resized() override
+        {
+            if (square)
+                square->setBounds (12 - 3, 0, 13, getHeight());
+        }
+        void refresh()
+        {
+            if (square)
+                square->repaint();
+            repaint();
+        }
+        void paint (juce::Graphics& g) override
+        {
+            const auto& t = owner.ctx.theme();
+            const auto& sec = owner.effects[(size_t) index];
+            const bool sel = owner.selected == index;
+            const bool on = sec.enableParam < 0 || owner.ctx.view.value (sec.enableParam) > 0.5f;
+            if (sel)
+                g.fillAll (t.fill);
+            g.setColour (on || sel ? t.ink : t.muted);
+            g.setFont (fonts::barlow (13.0f));
+            g.drawText (sec.title, getLocalBounds().withTrimmedLeft (12 + 7 + 7), juce::Justification::centredLeft, false);
+            g.setColour (t.rule);
+            g.fillRect (getWidth() - 1, 0, 1, getHeight());
+        }
+        void mouseUp (const juce::MouseEvent&) override { owner.owner.selectEffect (index); }
+
+        FxPanel& owner;
+        int index;
+        std::unique_ptr<OnSquare> square;
+    };
+
+    UiContext& ctx;
+    MainPage& owner;
+    std::vector<Section> effects;
+    juce::OwnedArray<Tab> tabs;
+    juce::OwnedArray<SlotCell> cells;
+    int selected = 0, moreCount = 0;
+    juce::Rectangle<int> labelArea, tabsArea, linkArea, nameArea, legendArea;
+};
+
+//==============================================================================
+MainPage::MainPage (UiContext& c) : ctx (c), layout (buildMainLayout())
+{
+    for (size_t i = 0; i < layout.oscillators.size(); ++i)
+        addAndMakeVisible (oscs.add (new OscPanel (ctx, layout.oscillators[i], (int) i + 1)));
+    sub = std::make_unique<SubPanel> (ctx, layout.subNoise);
+    addAndMakeVisible (*sub);
+    for (const auto& f : layout.filters)
+        addAndMakeVisible (filters.add (new FilterPanel (ctx, f)));
+    mod = std::make_unique<ModPanel> (ctx, *this, layout);
+    addAndMakeVisible (*mod);
+    fx = std::make_unique<FxPanel> (ctx, *this, layout);
+    addAndMakeVisible (*fx);
+    update();
+}
+
+MainPage::~MainPage() = default;
+
+void MainPage::selectSource (int i) { mod->select (i); }
+
+void MainPage::selectEffect (int i)
+{
+    fxSel = i;
+    fx->select (i);
+}
+
+void MainPage::resized()
+{
+    auto r = getLocalBounds();
+    // Band heights from the mockup: oscillators 292, filters and modulation 182, effects the rest.
+    auto b1 = r.removeFromTop (292);
+    band1 = b1.getBottom();
+    auto subArea = b1.removeFromRight (112);
+    sub->setBounds (subArea);
+    const float ow = (float) b1.getWidth() / (float) juce::jmax (1, oscs.size());
+    for (int i = 0; i < oscs.size(); ++i)
+        oscs[i]->setBounds ((int) std::round (b1.getX() + i * ow), b1.getY(), (int) std::round (ow), b1.getHeight());
+
+    auto b2 = r.removeFromTop (182);
+    band2 = b2.getBottom();
+    mod->setBounds (b2.removeFromRight (340));
+    const float fw = (float) b2.getWidth() / (float) juce::jmax (1, filters.size());
+    for (int i = 0; i < filters.size(); ++i)
+        filters[i]->setBounds ((int) std::round (b2.getX() + i * fw), b2.getY(), (int) std::round (fw), b2.getHeight());
+
+    fx->setBounds (r);
+}
+
+void MainPage::paint (juce::Graphics& g)
+{
+    const auto& t = ctx.theme();
+    g.setColour (t.rule);
+    g.fillRect (0, band1 - 1, getWidth(), 1);
+    g.fillRect (0, band2 - 1, getWidth(), 1);
+    for (auto* o : oscs)
+        g.fillRect (o->getRight() - 1, o->getY(), 1, o->getHeight() - 1);
+    for (auto* f : filters)
+        g.fillRect (f->getRight() - 1, f->getY(), 1, f->getHeight() - 1);
+}
+
+void MainPage::update()
+{
+    for (auto* o : oscs)
+        o->refresh();
+    sub->update();
+    sub->setAlpha (1.0f);
+    for (auto* f : filters)
+        f->refresh();
+    mod->refresh();
+    fx->refresh();
+}
+
+void MainPage::dragOperationStarted (const juce::DragAndDropTarget::SourceDetails&)
+{
+    ctx.view.modDragActive = true;
+    update();
+}
+
+void MainPage::dragOperationEnded (const juce::DragAndDropTarget::SourceDetails&)
+{
+    ctx.view.modDragActive = false;
+    update();
+}
+
+} // namespace autosynth::ui
