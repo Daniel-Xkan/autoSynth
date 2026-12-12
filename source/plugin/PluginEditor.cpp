@@ -14,10 +14,22 @@ AutoSynthEditor::AutoSynthEditor (AutoSynthProcessor& p) : AudioProcessorEditor 
     tooltips->setLookAndFeel (&content->getLookAndFeel());
 
     setResizable (true, true);
-    const double aspect = (double) Root::designWidth / Root::designHeight;
-    getConstrainer()->setFixedAspectRatio (aspect);
-    setResizeLimits (Root::designWidth * 6 / 10, Root::designHeight * 6 / 10, Root::designWidth * 2, Root::designHeight * 2);
-    setSize (Root::designWidth, Root::designHeight);
+    applyAspect();
+    setSize (Root::designWidth, content->getHeight());
+    content->onHeightChanged = [this]
+    {
+        const float scale = (float) getWidth() / Root::designWidth;
+        applyAspect();
+        setSize (getWidth(), juce::roundToInt (scale * (float) content->getHeight()));
+    };
+}
+
+void AutoSynthEditor::applyAspect()
+{
+    using Root = ui::EditorRoot;
+    const int h = content->getHeight();
+    getConstrainer()->setFixedAspectRatio ((double) Root::designWidth / h);
+    setResizeLimits (Root::designWidth * 6 / 10, h * 6 / 10, Root::designWidth * 2, h * 2);
 }
 
 AutoSynthEditor::~AutoSynthEditor()
@@ -35,8 +47,9 @@ void AutoSynthEditor::paint (juce::Graphics& g)
 void AutoSynthEditor::resized()
 {
     using Root = ui::EditorRoot;
-    const float scale = juce::jmin ((float) getWidth() / Root::designWidth, (float) getHeight() / Root::designHeight);
-    content->setBounds (0, 0, Root::designWidth, Root::designHeight);
+    const int h = Root::heightFor (content->keysShown());
+    const float scale = juce::jmin ((float) getWidth() / Root::designWidth, (float) getHeight() / (float) h);
+    content->setBounds (0, 0, Root::designWidth, h);
     content->setTransform (juce::AffineTransform::scale (scale));
 }
 

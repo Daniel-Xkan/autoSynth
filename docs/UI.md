@@ -18,7 +18,8 @@ and the choice is remembered (`~/Library/Application Support/autoSynth/ui-settin
 | `PresetBrowser`, `PresetStore` | browser overlay; factory + user presets with type/character/source |
 | `SettingsPanel` | provider, model, API key (macOS Keychain) |
 | `EditorSession` | state that outlives the window: AiSession (with its listener and reference clip), transcript, stage, listening progress, preset bookkeeping |
-| `EditorRoot` | puts it together at 1440 x 840; the plugin editor scales it (resizable, fixed aspect) |
+| `KeysPanel` | the on-screen keyboard strip (84 px) and the computer-key mapping |
+| `EditorRoot` | puts it together at 1440 x 840 (924 with the keyboard); the plugin editor scales it (resizable, fixed aspect) |
 
 ## Generated from the parameter list
 Sections are discovered from ids (`osc{n}_*`, `filter{n}_*`, `env{n}_*`, `lfo{n}_*`, effect
@@ -28,6 +29,24 @@ menu or switch chosen from its type. Effect sections take every parameter with t
 new effect parameters show up in their section: the distortion's *Mode* (`dist_mode`, Global or
 Per Voice) sits in the Distortion panel. `oversampling` is the 1x / 2x / 4x menu next to the CPU
 readout in the header. `UiTests` checks that every parameter has exactly one control.
+
+## On-screen keyboard
+A keyboard strip (C2 to C7) along the bottom lets you play without MIDI hardware. It is shown by
+default in the standalone app and hidden by default in a plugin; **Keys** in the header toggles
+it, the window grows or shrinks by the strip (width kept), and the choice is saved in the plugin
+state (an `"editor": { "keyboard": true }` object next to the preset in the state JSON; preset
+files never carry it).
+
+- Mouse: click or drag across keys. Pressed keys are ink; nothing else changes colour.
+- Computer keys, while the editor has focus: `A W S E D F T G Y H U J K O L P ;` play from the
+  base note up (A = C4 at start, W E T Y U are the black keys, as in JUCE); **Z** / **X** shift an
+  octave (C2 to C6). The keys the computer reaches are underlined on the keyboard. Keys with Cmd,
+  Ctrl or Alt are left alone. A focused text field (chat input, preset search, API key) keeps its
+  keys: it consumes them before they reach the editor, and the editor also checks for a focused
+  text field. Notes stop when their key is released, also if the release lands elsewhere.
+- MIDI path: the keyboard writes to the processor's `juce::MidiKeyboardState` on the message
+  thread; `processBlock` merges its pending events with the host's MIDI in a preallocated buffer,
+  so keyboard notes take the same path as a MIDI device's (no allocation; tested).
 
 ## Threads
 The UI never touches the audio thread. Controls are attached to the plugin parameters; a 30 Hz
@@ -40,7 +59,9 @@ level graph on its own thread with a separate processor instance.
 - Build, open `build/AutoSynth_artefacts/Release/Standalone/AutoSynth.app`.
 - No key yet: choose "Offline mock" from the provider menu (top right of the chat) to try the
   proposal flow, or add your Anthropic key under Settings.
-- `build/autosynth_ui_snapshot --out snaps` renders every state in both themes to PNGs.
+- `build/autosynth_ui_snapshot --out snaps` renders every state in both themes to PNGs
+  (`main-keys` is the main window with the on-screen keyboard).
+- No MIDI keyboard? The standalone shows the on-screen keyboard: click the editor, press A to K.
 
 ## Engine upgrades in the editor
 - **User wavetables**: each oscillator's wavetable menu ends with *Import wavetable...* (a `.wav`,

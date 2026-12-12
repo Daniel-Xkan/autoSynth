@@ -33,6 +33,9 @@ Every control's text colour comes from a token. The primary button (Apply, Send,
   3. FX: a segmented row of Distortion, Chorus, Phaser, Delay, Reverb, EQ, Compressor (square on/off mark; drag to reorder), the selected effect's knobs, a link "Mod matrix, N routes", and a legend for red and blue.
 - **Right, chat panel (400 px, separated by an ink rule)**: header SOUND DESIGNER + provider menu (Claude). Transcript as plain text with small "You" / "Claude" labels. Refine buttons (darker, more movement, wider, shorter attack). Input at the bottom: one-line text field, Reference audio button (phase 4), "Start from current patch", Send.
 
+## On-screen keyboard (added after approval, in the same style)
+An 84 px strip along the bottom of the window, below an ink rule: a 160 px label cell (KEYS, "Octave C4", "Z  X shift" in faint) then C2..C7. White keys are paper with rule hairlines, black keys the faint token, pressed keys ink (C labels turn paper); hover is the fill token. The keys the computer keyboard reaches carry a short muted underline. A "Keys" toggle sits in the header next to Dark/Light (ink when on). Shown by default in the standalone, hidden by default in a plugin.
+
 ## Knob
 40 px. Hairline 270° track (rule), value arc 2 px ink, ink pointer line and centre dot. Label 11 px muted under it, value 12 px ink. Hover shows the parameter's plain-English description from the shared parameter list (the same text the AI reads). Outer arc (radius about 1.3x) carries state: red arc from current value to the proposed value while a proposal is pending (value text turns red and shows the target); blue arc for modulation depth from the current value.
 

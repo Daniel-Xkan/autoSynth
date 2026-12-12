@@ -18,6 +18,7 @@ EditorRoot::EditorRoot (AutoSynthProcessor& proc, EditorSession& session) : ctx 
     ctx.openSettings = [this] { show (Overlay::Settings); };
     ctx.closeOverlay = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<EditorRoot> (this)] { if (safe) safe->show (Overlay::None); }); };
     ctx.onThemeChanged = [this] { applyTheme(); };
+    ctx.toggleKeys = [this] { setKeysShown (! keysShown()); };
     ctx.askClaude = [this] (const juce::String& text, bool sendNow)
     {
         if (sendNow)
@@ -33,10 +34,13 @@ EditorRoot::EditorRoot (AutoSynthProcessor& proc, EditorSession& session) : ctx 
     addAndMakeVisible (*header);
     addAndMakeVisible (*mainPage);
     addAndMakeVisible (*chatPanel);
+    keysPanel = std::make_unique<KeysPanel> (ctx);
+    addChildComponent (*keysPanel);
+    keysPanel->setVisible (proc.isKeyboardShown());
 
     session.addChangeListener (this);
     setWantsKeyboardFocus (true);
-    setSize (designWidth, designHeight);
+    setSize (designWidth, heightFor (keysShown()));
     refresh (true);
     startTimerHz (30);
 }
@@ -78,9 +82,35 @@ void EditorRoot::show (Overlay o)
     refresh (true);
 }
 
+void EditorRoot::setKeysShown (bool shown)
+{
+    ctx.proc.setKeyboardShown (shown);
+    if (shown == keysShown() && getHeight() == heightFor (shown))
+        return;
+    if (! shown)
+        keysPanel->releaseAll();
+    keysPanel->setVisible (shown);
+    setSize (designWidth, heightFor (shown));
+    header->update();
+    if (onHeightChanged)
+        onHeightChanged();
+    if (shown && isShowing() && ! textInputHasFocus())
+        grabKeyboardFocus();
+}
+
+bool EditorRoot::textInputHasFocus()
+{
+    for (auto* c = juce::Component::getCurrentlyFocusedComponent(); c != nullptr; c = c->getParentComponent())
+        if (dynamic_cast<juce::TextEditor*> (c) != nullptr)
+            return true;
+    return false;
+}
+
 void EditorRoot::resized()
 {
     auto r = getLocalBounds();
+    if (keysPanel->isVisible())
+        keysPanel->setBounds (r.removeFromBottom (keysHeight));
     header->setBounds (r.removeFromTop (headerHeight));
     auto chatArea = r.removeFromRight (chatWidth);
     chatPanel->setBounds (chatArea);
@@ -91,7 +121,7 @@ void EditorRoot::resized()
     {
         case Overlay::ModMatrix:
         case Overlay::More:     overlayComp->setBounds (r); break;
-        case Overlay::Presets:  overlayComp->setBounds (getLocalBounds()); break;
+        case Overlay::Presets:  overlayComp->setBounds (getLocalBounds().withHeight (designHeight)); break;
         case Overlay::Settings: overlayComp->setBounds (chatArea); break;
         case Overlay::None:     break;
     }
@@ -109,12 +139,23 @@ bool EditorRoot::keyPressed (const juce::KeyPress& k)
         show (Overlay::None);
         return true;
     }
+    // Computer keys play the on-screen keyboard. A focused text field consumes its own keys
+    // before they reach here; the check also covers keys it passes on (e.g. with Shift).
+    if (keysShown() && ! textInputHasFocus() && keysPanel->handleKeyDown (k))
+        return true;
     return false;
+}
+
+bool EditorRoot::keyStateChanged (bool)
+{
+    // Key releases bubble up from whichever child has focus (a text field passes them on).
+    return keysPanel->releaseUpKeys();
 }
 
 void EditorRoot::applyTheme()
 {
     lnf.setTheme (ctx.theme());
+    keysPanel->applyTheme();
     sendLookAndFeelChange();
     refresh (true);
     std::function<void (juce::Component&)> repaintAll = [&] (juce::Component& c)
@@ -152,6 +193,26 @@ void EditorRoot::changeListenerCallback (juce::ChangeBroadcaster*)
 void EditorRoot::timerCallback()
 {
     refresh (false);
+
+    // The host may restore a state that shows or hides the keyboard.
+    if (ctx.proc.isKeyboardShown() != keysShown())
+        setKeysShown (ctx.proc.isKeyboardShown());
+    // Notes from computer keys stop when their key is up, even if the release went elsewhere
+    // (focus moved, the window was deactivated).
+    if (keysPanel->anyComputerKeyHeld())
+    {
+        if (! hasKeyboardFocus (true))
+            keysPanel->releaseAll();
+        else
+            keysPanel->releaseUpKeys();
+    }
+    // With the keyboard shown, the editor takes focus when it first appears so keys play at once.
+    if (! initialFocusDone && isShowing())
+    {
+        initialFocusDone = true;
+        if (keysShown() && juce::Component::getCurrentlyFocusedComponent() == nullptr)
+            grabKeyboardFocus();
+    }
     if (++cpuTick >= 15)  // CPU readout twice a second
     {
         cpuTick = 0;
