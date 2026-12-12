@@ -9,6 +9,7 @@ using namespace dsp;
 void EffectsChain::prepare (double sampleRate)
 {
     sr = (float) sampleRate;
+    distFactor = 0;  // re-applies the distortion's sample rate on next use
     for (auto& l : chorusLines)
         l.prepare ((int) (0.08f * sr));
     for (auto& l : delayLines)
@@ -29,10 +30,7 @@ void EffectsChain::prepare (double sampleRate)
 void EffectsChain::reset()
 {
     for (auto& f : fades) f.gain = 0.0f;
-    for (auto& f : distTone) f.reset();
-    for (auto& f : distDc) f.reset();
-    crushHold = {};
-    crushCounter = 0.0f;
+    dist.reset();
     compEnv = 0.0f;
     for (auto& l : chorusLines) l.reset();
     chorusFb = {};
@@ -56,7 +54,7 @@ void EffectsChain::process (float* L, float* R, int n, const float* p, double te
     const int enableIds[7] = { P.distEnable, P.compEnable, P.chorusEnable, P.phaserEnable, P.eqEnable, P.delayEnable, P.reverbEnable };
     const int mixIds[7] = { P.distMix, P.compMix, P.chorusMix, P.phaserMix, P.eqMix, P.delayMix, P.reverbMix };
 
-    for (int e = 0; e < 7; ++e)
+    for (int e = 1; e < 7; ++e)
     {
         bool justStarted = false;
         auto& fade = fades[(size_t) e];
@@ -65,7 +63,6 @@ void EffectsChain::process (float* L, float* R, int n, const float* p, double te
         const float wet = fade.gain * clamp01 (p[mixIds[e]]);
         switch (e)
         {
-            case 0: distortion (L, R, n, p, wet); break;
             case 1: compressor (L, R, n, p, wet); break;
             case 2: chorus (L, R, n, p, wet); break;
             case 3: phaser (L, R, n, p, wet); break;
@@ -77,52 +74,25 @@ void EffectsChain::process (float* L, float* R, int n, const float* p, double te
 }
 
 //==============================================================================
-void EffectsChain::distortion (float* L, float* R, int n, const float* p, float wet) noexcept
+float EffectsChain::advanceDistortionFade (bool enabled, int n) noexcept
 {
-    const int type = (int) p[P.distType];
-    const float driveDb = p[P.distDrive];
-    const float g = dbToGain (driveDb);
-    for (int i = 0; i < 2; ++i)
-    {
-        distTone[(size_t) (i * 2)].setLowpass (sr, p[P.distTone]);
-        distTone[(size_t) (i * 2 + 1)].setLowpass (sr, p[P.distTone]);
-        distDc[(size_t) i].setLowpass (sr, 10.0f);
-    }
-    const float amount = driveDb / 48.0f;
-    const float levels = std::exp2 (16.0f - amount * 14.0f);
-    const float holdLen = 1.0f + amount * 15.0f;
+    bool justStarted = false;
+    fades[0].update (enabled, n, sr, justStarted);
+    if (justStarted)
+        dist.reset();
+    return fades[0].gain;
+}
 
-    float* bufs[2] = { L, R };
-    for (int s = 0; s < n; ++s)
+void EffectsChain::distortion (float* L, float* R, int nOs, int factor, const float* p, float fadeGain) noexcept
+{
+    if (fadeGain <= 0.0f)
+        return;
+    if (factor != distFactor)
     {
-        bool hold = false;
-        if (type == 4)
-        {
-            crushCounter += 1.0f;
-            hold = crushCounter < holdLen;
-            if (! hold)
-                crushCounter -= holdLen;
-        }
-        for (int c = 0; c < 2; ++c)
-        {
-            const float x = bufs[c][s];
-            float y;
-            switch (type)
-            {
-                case 1: y = std::clamp (g * x, -1.0f, 1.0f); break;
-                case 2: y = std::sin (g * x * kPi * 0.5f); break;
-                case 3: y = distDc[(size_t) c].highpass (std::tanh (g * x + 0.3f) - std::tanh (0.3f)); break;
-                case 4:
-                    if (! hold)
-                        crushHold[(size_t) c] = std::round (x * levels) / levels;
-                    y = crushHold[(size_t) c];
-                    break;
-                default: y = std::tanh (g * x); break;
-            }
-            y = distTone[(size_t) (c * 2 + 1)].lowpass (distTone[(size_t) (c * 2)].lowpass (y));
-            bufs[c][s] = x + wet * (y - x);
-        }
+        distFactor = factor;
+        dist.setSampleRate (sr * (float) factor, factor);
     }
+    dist.process (L, R, nOs, (int) p[P.distType], p[P.distDrive], p[P.distTone], fadeGain * clamp01 (p[P.distMix]));
 }
 
 void EffectsChain::compressor (float* L, float* R, int n, const float* p, float wet) noexcept

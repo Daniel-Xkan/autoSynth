@@ -42,6 +42,7 @@ target_sources(AutoSynth PRIVATE
     source/params/ParamSpec.cpp
     source/params/ParameterList.cpp
     source/dsp/Wavetable.cpp
+    source/dsp/UserWavetable.cpp
     source/engine/SynthEngine.cpp
     source/engine/Voice.cpp
     source/effects/EffectsChain.cpp
@@ -127,6 +128,7 @@ set_target_properties(AutoSynthParamExport PROPERTIES OUTPUT_NAME autosynth_para
 # AI harness: prompt -> model -> proposal -> preset JSON + rendered WAV (docs/AI.md).
 add_executable(AutoSynthAI tools/ai_harness.cpp)
 autosynth_link_shared_code(AutoSynthAI)
+target_link_libraries(AutoSynthAI PRIVATE AutoSynthAiListen)
 set_target_properties(AutoSynthAI PROPERTIES OUTPUT_NAME autosynth_ai)
 
 # Renders the editor to PNGs in light and dark (design review, CI); see tools/ui_snapshot.cpp.
@@ -143,3 +145,20 @@ if(AUTOSYNTH_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# Sound analysis library and autosynth_analyze tool (analysis/).
+add_subdirectory(analysis)
+
+# The AI's ears: SoundListener backed by the analysis library (analyze_sound tool, listen-and-
+# refine loop, reference clips). Separate from the AutoSynth shared code because the analysis
+# library itself links that code; the AI core only sees the SoundListener interface.
+add_library(AutoSynthAiListen STATIC source/ai/listen/AnalysisListener.cpp)
+target_link_libraries(AutoSynthAiListen
+    PUBLIC
+        AutoSynthAnalysis
+    PRIVATE
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+# The editor's chat panel gives the AI these ears (EditorSession). AutoSynthAnalysis links the
+# shared code in turn; CMake repeats the static libraries on the link line to resolve the cycle.
+target_link_libraries(AutoSynth PRIVATE AutoSynthAiListen)

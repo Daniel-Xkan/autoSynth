@@ -12,6 +12,7 @@
 
 #include <juce_events/juce_events.h>
 
+#include <atomic>
 #include <mutex>
 
 namespace autosynth
@@ -83,6 +84,19 @@ public:
     bool send (const juce::String& prompt, bool fromCurrentPatch = true);
     void cancel();
 
+    // Reference clip for listen-and-refine (phase 4). While one is loaded every request listens:
+    // the model hears its proposal and closes the gaps to the clip. Only while no turn runs.
+    bool setReferenceAudio (const juce::File& clip, juce::String& error);
+    void clearReferenceAudio();
+    bool hasReference() const;
+    juce::String referenceName() const;
+    // Listening progress of the running turn: round 0 is the draft, then 1..total; -1 when the
+    // turn is not listening (yet).
+    int listenRound() const noexcept { return listenRoundNow; }
+    int listenRounds() const noexcept { return listenRoundsTotal; }
+    // Ends listening after the round in progress and proposes the patch as it is.
+    void stopListening();
+
     const std::optional<ai::Proposal>& pending() const;
     const ai::Proposal* lastProposal() const { return last ? &*last : nullptr; }
     int lastChangeCount() const { return last ? (int) last->changes.size() : 0; }
@@ -150,6 +164,9 @@ private:
     PresetSource source = PresetSource::Factory;
     bool edited = false;
     juce::String lastSummary, draft;
+    ai::SoundListener* listener = nullptr;  // owned by aiSession
+    int listenRoundNow = -1, listenRoundsTotal = 0;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
 };
 
 } // namespace autosynth::ui

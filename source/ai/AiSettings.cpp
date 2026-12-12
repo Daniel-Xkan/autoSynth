@@ -23,7 +23,9 @@ juce::var AiSettings::toVar() const
                          { "anthropic_version", provider.anthropicVersion },
                          { "effort", provider.effort },
                          { "refusal_fallback", provider.refusalFallback },
-                         { "max_tool_rounds", maxToolRounds } });
+                         { "max_tool_rounds", maxToolRounds },
+                         { "listen", listen },
+                         { "listen_rounds", listenRounds } });
 }
 
 AiSettings AiSettings::fromVar (const juce::var& v)
@@ -39,6 +41,8 @@ AiSettings AiSettings::fromVar (const juce::var& v)
     p.effort = v.getProperty ("effort", p.effort).toString();
     p.refusalFallback = (bool) v.getProperty ("refusal_fallback", p.refusalFallback);
     s.maxToolRounds = juce::jlimit (1, 50, (int) v.getProperty ("max_tool_rounds", s.maxToolRounds));
+    s.listen = (bool) v.getProperty ("listen", s.listen);
+    s.listenRounds = juce::jlimit (0, 10, (int) v.getProperty ("listen_rounds", s.listenRounds));
     return s;
 }
 

@@ -1,5 +1,6 @@
 #include "ui/EditorSession.h"
 
+#include "ai/listen/AnalysisListener.h"
 #include "plugin/PluginProcessor.h"
 #include "ui/ModRoutes.h"
 
@@ -58,6 +59,7 @@ EditorSession::EditorSession (AutoSynthProcessor& p)
 
 EditorSession::~EditorSession()
 {
+    alive->store (false);
     stopAudition();
     aiSession.reset();  // cancels and joins a running turn
 }
@@ -80,6 +82,24 @@ ai::AiSession& EditorSession::session()
         auto sw = std::make_unique<SwitchableProvider>();
         provider = sw.get();
         aiSession = std::make_unique<ai::AiSession> (std::move (sw), target, &library);
+        // The AI's ears: renders offline on the AI worker thread, never touching the live synth.
+        auto ears = std::make_unique<ai::AnalysisListener>();
+        listener = ears.get();
+        aiSession->setListener (std::move (ears));
+        // Progress comes from the worker thread; hand it to the message thread.
+        aiSession->agent().onListenRound = [this, stillAlive = alive] (const ai::ListenRound& r)
+        {
+            const int round = r.round;
+            if (juce::MessageManager::getInstanceWithoutCreating() == nullptr)
+                return;
+            juce::MessageManager::callAsync ([this, stillAlive, round]
+            {
+                if (! stillAlive->load() || ! busy())
+                    return;
+                listenRoundNow = round;
+                sendChangeMessage();
+            });
+        };
         refreshProvider();
     }
     return *aiSession;
@@ -142,6 +162,12 @@ bool EditorSession::send (const juce::String& prompt, bool fromCurrentPatch)
         return false;
     auto& s = session();
     auto done = [this] (const ai::TurnResult& turn) { onTurn (turn); };
+    // Listen-and-refine runs when it is switched on in the settings, and always with a reference clip.
+    auto& listen = s.listenSettings();
+    listen.enabled = aiSettings.listen || hasReference();
+    listen.maxRounds = juce::jlimit (0, 10, aiSettings.listenRounds);
+    listenRoundsTotal = listen.enabled ? listen.maxRounds : 0;
+    listenRoundNow = -1;
     bool started = false;
     if (fromCurrentPatch)
         started = s.sendPrompt (text, done);
@@ -164,11 +190,25 @@ void EditorSession::cancel()
 
 void EditorSession::onTurn (const ai::TurnResult& turn)
 {
+    listenRoundNow = -1;
     if (turn.ok())
     {
         const auto text = turn.text.trim();
         entries.push_back ({ Entry::Kind::Assistant, text.isNotEmpty() ? text : juce::String ("Done.") });
         lastSummary = text;
+        if (turn.listenRounds.size() > 1 || turn.listenEnd.isNotEmpty())
+        {
+            const int refined = juce::jmax (0, (int) turn.listenRounds.size() - 1);
+            juce::String note = "Listened: " + juce::String (refined) + (refined == 1 ? " refinement round" : " refinement rounds");
+            if (turn.listenEnd.isNotEmpty())
+                note << ", ended: " << turn.listenEnd;
+            if (! turn.listenRounds.empty() && turn.listenRounds.back().hearing.significantGaps >= 0)
+            {
+                const int gaps = turn.listenRounds.back().hearing.significantGaps;
+                note << ". " << gaps << (gaps == 1 ? " clear difference" : " clear differences") << " from the reference remain";
+            }
+            entries.push_back ({ Entry::Kind::Note, note + "." });
+        }
         if (pending().has_value() && ! pending()->isEmpty())
         {
             currentStage = Stage::Proposed;
@@ -199,6 +239,32 @@ void EditorSession::onTurn (const ai::TurnResult& turn)
         entries.push_back ({ Entry::Kind::Error, msg });
     }
     sendChangeMessage();
+}
+
+bool EditorSession::setReferenceAudio (const juce::File& clip, juce::String& error)
+{
+    if (! session().setReferenceAudio (clip, error))
+        return false;
+    entries.push_back ({ Entry::Kind::Note, "Reference: " + referenceName() + ". Requests now listen and match it." });
+    sendChangeMessage();
+    return true;
+}
+
+void EditorSession::clearReferenceAudio()
+{
+    if (! hasReference() || ! session().clearReferenceAudio())
+        return;
+    entries.push_back ({ Entry::Kind::Note, "Reference cleared." });
+    sendChangeMessage();
+}
+
+bool EditorSession::hasReference() const { return listener != nullptr && listener->hasReference(); }
+juce::String EditorSession::referenceName() const { return hasReference() ? listener->referenceName() : juce::String(); }
+
+void EditorSession::stopListening()
+{
+    if (aiSession != nullptr && busy())
+        aiSession->stopListening();
 }
 
 const std::optional<ai::Proposal>& EditorSession::pending() const

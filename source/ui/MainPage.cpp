@@ -11,27 +11,6 @@ namespace autosynth::ui
 
 namespace
 {
-// Wavetable import comes with the engine upgrades (loadUserWavetableFile, 0-based oscillator).
-// Detected at compile time so this page builds on branches with or without it.
-template <typename P>
-constexpr bool canImportWavetables()
-{
-    return requires (P& p, const juce::File& f, juce::String& e) { p.loadUserWavetableFile (0, f, e); };
-}
-
-template <typename P>
-bool importWavetable (P& p, int oscillator, const juce::File& f, juce::String& error)
-{
-    if constexpr (canImportWavetables<P>())
-        return p.loadUserWavetableFile (oscillator, f, error);
-    else
-    {
-        juce::ignoreUnused (p, oscillator, f);
-        error = "Wavetable import is not available in this build.";
-        return false;
-    }
-}
-
 float normOf (UiContext& ctx, int i, bool shown = true)
 {
     const auto* s = ctx.spec (i);
@@ -125,8 +104,8 @@ void SectionPanel::update()
 class WavetableView final : public juce::Component
 {
 public:
-    WavetableView (UiContext& c, int tableParam, int positionParam, int enableParam)
-        : ctx (c), table (tableParam), position (positionParam), enable (enableParam)
+    WavetableView (UiContext& c, int tableParam, int positionParam, int enableParam, int oscillator)
+        : ctx (c), table (tableParam), position (positionParam), enable (enableParam), osc (oscillator)
     {
         setInterceptsMouseClicks (false, false);
     }
@@ -140,15 +119,21 @@ public:
 
         const auto& bank = WavetableBank::get();
         int tbl = table >= 0 ? (int) std::lround (ctx.view.shown (table)) : 0;
+        // "User": draw the imported frames (message thread, like the import itself).
+        const WavetableData* user = tbl >= bank.numTables() ? ctx.proc.getUserWavetable (osc) : nullptr;
+        if (user != nullptr && ! user->isValid())
+            user = nullptr;
         if (tbl < 0 || tbl >= bank.numTables())
-            tbl = 0;  // e.g. a user wavetable: draw the default shapes
+            tbl = 0;  // "User" with nothing imported plays the default shapes
         const float pos = position >= 0 ? ctx.view.value (position) : 0.0f;
         const bool on = enable < 0 || ctx.view.shown (enable) > 0.5f;
         const int sel = (int) std::lround (pos * 8.0f);
         for (int f = 8; f >= 0; --f)
         {
-            const int frameIndex = (int) std::lround ((float) f / 8.0f * (float) (WavetableBank::kNumFrames - 1));
-            const float* data = bank.frame (tbl, 4, frameIndex);
+            const int frames = user != nullptr ? user->numFrames : WavetableBank::kNumFrames;
+            const int frameIndex = (int) std::lround ((float) f / 8.0f * (float) (frames - 1));
+            const float* data = user != nullptr ? user->samples.data() + (size_t) frameIndex * (size_t) WavetableBank::kFrameSize
+                                                : bank.frame (tbl, 4, frameIndex);
             float peak = 1.0e-6f;
             for (int i = 0; i < WavetableBank::kFrameSize; i += 16)
                 peak = juce::jmax (peak, std::abs (data[i]));
@@ -172,7 +157,7 @@ public:
 
 private:
     UiContext& ctx;
-    int table, position, enable;
+    int table, position, enable, osc;
 };
 
 // Filter response on a light grid (approximate analog prototypes for each type).
@@ -257,11 +242,19 @@ class MainPage::OscPanel final : public SectionPanel
 {
 public:
     OscPanel (UiContext& c, const Section& s, int oscNumber)
-        : SectionPanel (c, s), wave (c, s.menuParam, find (s.prefix + "position"), s.enableParam), osc (oscNumber)
+        : SectionPanel (c, s), wave (c, s.menuParam, find (s.prefix + "position"), s.enableParam, oscNumber - 1), osc (oscNumber)
     {
         addAndMakeVisible (wave);
-        if (menu != nullptr && canImportWavetables<AutoSynthProcessor>())
+        if (menu != nullptr)
         {
+            // "User" reads as the imported table's name.
+            menu->textFor = [this] (int choice) -> juce::String
+            {
+                if (choice >= WavetableBank::get().numTables())
+                    if (const auto* t = ctx.proc.getUserWavetable (osc - 1); t != nullptr && t->name.isNotEmpty())
+                        return t->name;
+                return {};
+            };
             menu->extraItems = [] (juce::PopupMenu& m)
             {
                 m.addSeparator();
@@ -289,7 +282,9 @@ public:
 private:
     void importFile()
     {
-        chooser = std::make_unique<juce::FileChooser> ("Import a wavetable (.wav)", juce::File(), "*.wav");
+        // Decoding and mip-mapping run here on the message thread (never the audio thread); the
+        // engine swaps the finished table in lock-free and the oscillator switches to "User".
+        chooser = std::make_unique<juce::FileChooser> ("Import a wavetable (.wav: single cycle or multi-frame)", juce::File(), "*.wav");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                               [this] (const juce::FileChooser& fc)
                               {
@@ -297,8 +292,10 @@ private:
                                   if (f == juce::File())
                                       return;
                                   juce::String error;
-                                  if (! importWavetable (ctx.proc, osc - 1, f, error))
+                                  if (! ctx.proc.loadUserWavetableFile (osc - 1, f, error))
                                       juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Wavetable not imported", error);
+                                  menu->repaint();
+                                  wave.repaint();
                               });
     }
 

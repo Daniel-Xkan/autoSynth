@@ -1,6 +1,7 @@
 // Headless tests for the editor's logic: every parameter has a control (also when other tracks
 // add parameters), theme tokens match docs/design/DESIGN.md and the mockup, value formatting,
-// mod routes, the proposal summary, the preset store, the editor session's proposal flow, and
+// mod routes, the proposal summary, the preset store, the editor session's proposal flow, the
+// engine-upgrade controls, reference audio with listen-and-refine, and
 // that the editor builds and paints in both themes with every overlay.
 
 #include "ai/MockProvider.h"
@@ -467,6 +468,96 @@ TEST_CASE ("editor session: propose, apply, A/B, undo, show again, discard", "[u
     CHECK (s.stage() == EditorSession::Stage::Reverted);
     CHECK (! s.pending().has_value());
     CHECK (proc.getCurrentPreset().values[(size_t) cutoff] == before);
+}
+
+TEST_CASE ("engine upgrades: oversampling, distortion mode and user wavetables reach the editor", "[ui][layout][engine]")
+{
+    const auto& specs = parameterList();
+    REQUIRE (idx ("oversampling") >= 0);
+    REQUIRE (idx ("dist_mode") >= 0);
+    const auto layout = buildMainLayout (specs);
+    // dist_mode joins the Distortion panel; oversampling is the header's menu, not on the More page.
+    bool hasMode = false;
+    for (const auto& sl : layout.effects.front().slots)
+        hasMode = hasMode || sl.param == idx ("dist_mode");
+    CHECK (layout.effects.front().title == "Distortion");
+    CHECK (hasMode);
+
+    // An imported table switches the oscillator to "User"; the editor draws and names it.
+    juce::ScopedJuceInitialiser_GUI gui;
+    AutoSynthProcessor proc;
+    std::vector<float> frames (2048 * 4);
+    for (size_t i = 0; i < frames.size(); ++i)
+        frames[i] = (float) std::sin (juce::MathConstants<double>::twoPi * (double) (i % 2048) / 2048.0 * (1 + (int) (i / 2048)));
+    auto table = wavetable_import::fromSamples (frames.data(), (int) frames.size(), 2048, "Four Partials");
+    REQUIRE (table.ok);
+    REQUIRE (proc.setUserWavetable (0, table.data));
+    proc.setParameterValue ("osc1_wavetable", (float) (spec ("osc1_wavetable").choices.size() - 1));
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    auto& root = dynamic_cast<AutoSynthEditor&> (*ed).root();
+    root.refresh (true);
+    const auto img = root.createComponentSnapshot (root.getLocalBounds(), true, 0.5f);
+    CHECK (img.isValid());
+    CHECK (proc.getUserWavetable (0)->name == "Four Partials");
+}
+
+TEST_CASE ("editor session: a reference clip makes requests listen, with progress", "[ui][session][listen]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    AutoSynthProcessor proc;
+    proc.applyPreset ({ "Init", preset::defaultValues() });
+    auto& s = proc.getEditorSession();
+    s.setProviderForTesting (scripted (R"({ "responses": [
+      { "content": [ { "type": "tool_use", "id": "t1", "name": "set_parameters", "input": { "values": { "filter1_cutoff": 6000 } } } ], "stop_reason": "tool_use" },
+      { "content": [ { "type": "text", "text": "Draft." } ], "stop_reason": "end_turn" },
+      { "content": [ { "type": "tool_use", "id": "t2", "name": "set_parameters", "input": { "values": { "filter1_cutoff": 1500 } } } ], "stop_reason": "tool_use" },
+      { "content": [ { "type": "text", "text": "Darker, like the clip." } ], "stop_reason": "end_turn" },
+      { "content": [ { "type": "text", "text": "Close enough." } ], "stop_reason": "end_turn" } ] })"), "Claude");
+    s.settings().listenRounds = 3;
+
+    // Not audio: refused, nothing loaded.
+    juce::String error;
+    auto dir = juce::File::createTempFile ("autosynth-ui-ref");
+    dir.createDirectory();
+    auto junk = dir.getChildFile ("not audio.wav");
+    junk.replaceWithText ("hello");
+    CHECK (! s.setReferenceAudio (junk, error));
+    CHECK (error.isNotEmpty());
+    CHECK (! s.hasReference());
+
+    // A short decaying tone at C4.
+    auto clip = dir.getChildFile ("tone.wav");
+    {
+        juce::AudioBuffer<float> buf (1, 48000);
+        for (int i = 0; i < buf.getNumSamples(); ++i)
+            buf.setSample (0, i, 0.4f * (float) std::sin (juce::MathConstants<double>::twoPi * 261.63 * i / 48000.0) * (float) std::exp (-2.0 * i / 48000.0));
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (clip), 48000.0, 1, 24, {}, 0));
+        REQUIRE (w != nullptr);
+        w->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+    }
+    REQUIRE (s.setReferenceAudio (clip, error));
+    CHECK (s.hasReference());
+    CHECK (s.referenceName().contains ("tone"));
+
+    REQUIRE (s.send ("make it sound like the clip"));
+    CHECK (s.listenRounds() == 3);
+    int maxRound = -1;
+    pump ([&] { maxRound = juce::jmax (maxRound, s.listenRound()); return ! s.busy(); }, 30000);
+    REQUIRE (! s.busy());
+    CHECK (maxRound >= 0);           // progress reached the message thread
+    CHECK (s.listenRound() == -1);  // and is cleared when the turn ends
+    REQUIRE (s.stage() == EditorSession::Stage::Proposed);
+    bool listenedNote = false;
+    for (const auto& e : s.transcript())
+        listenedNote = listenedNote || e.text.startsWith ("Listened: 1 refinement round");
+    CHECK (listenedNote);
+    CHECK (std::abs (s.pending()->changes.front().newValue - 1500.0f) < 1.0f);
+
+    s.discard();
+    s.clearReferenceAudio();
+    CHECK (! s.hasReference());
+    dir.deleteRecursively();
 }
 
 TEST_CASE ("editor session: a request can be cancelled, and a missing key is explained", "[ui][session]")

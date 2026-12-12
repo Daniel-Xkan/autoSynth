@@ -1,11 +1,15 @@
 #pragma once
 
+#include "dsp/Oversampling.h"
+#include "dsp/UserWavetable.h"
 #include "effects/EffectsChain.h"
 #include "engine/Voice.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include <array>
+#include <atomic>
+#include <memory>
 #include <vector>
 
 namespace autosynth
@@ -18,6 +22,7 @@ class SynthEngine
 {
 public:
     SynthEngine();
+    ~SynthEngine();
 
     void prepare (double sampleRate, int maxBlockSize);
     void reset();
@@ -28,6 +33,16 @@ public:
     void snapToTargets() noexcept;
 
     void setTempo (double bpm) noexcept { tempo = bpm > 0.0 ? bpm : 120.0; }
+    // Offline rendering: always use the highest oversampling factor.
+    void setNonRealtime (bool offline) noexcept { nonRealtime = offline; }
+    // Oversampling factor used by the last processed block (1, 2 or 4).
+    int getOversamplingFactor() const noexcept { return factor; }
+
+    // User wavetables (message thread). Takes ownership of `table` (nullptr clears the slot).
+    // The audio thread picks the new table up at the start of its next block without locking;
+    // the old one is freed here once the audio thread can no longer be using it.
+    void setUserWavetable (int oscillator, std::unique_ptr<UserWavetable> table);
+    const UserWavetable* getUserWavetable (int oscillator) const noexcept;
 
     // Renders into the buffer (overwrites it). MIDI events are applied sample-accurately.
     void process (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi) noexcept;
@@ -36,6 +51,7 @@ public:
     void allNotesOff() noexcept;
 
     int getActiveVoiceCount() const noexcept;
+    const Voice& getVoice (int index) const noexcept { return voices[(size_t) index]; }  // inspection / tests
     float getSmoothedValue (int index) const noexcept { return plain[(size_t) index]; }
 
 private:
@@ -45,6 +61,10 @@ private:
     void updateControl (int n) noexcept;
     void renderChunk (float* L, float* R, int n) noexcept;
     Voice* newestVoice() noexcept;
+    void computeGlobalSources (float* src) noexcept;
+    bool isPerNoteSource (int source) const noexcept;
+    void consumeUserWavetables() noexcept;
+    void collectRetiredWavetables();
 
     const ParamIndices& P = ParamIndices::get();
     const std::vector<ParamSpec>& specs = parameterList();
@@ -54,15 +74,34 @@ private:
     double tempo = 120.0;
 
     std::vector<float> target, smoothNorm, plain;
-    std::vector<uint8_t> isContinuous, isGlobal, settled;
+    std::vector<uint8_t> isContinuous, isGlobal, isDistortion, settled;
     std::vector<float> globalVals, globalOffset;
     std::vector<int> destParamIndex;  // mod destination choice -> parameter index
 
     std::array<Voice, kMaxPolyphony> voices;
     std::array<ActiveModSlot, kNumModSlots> voiceSlots {}, globalSlots {};
     int numVoiceSlots = 0, numGlobalSlots = 0;
-    std::array<dsp::LfoState, kNumLfos> freeLfos;
+    std::array<dsp::LfoState, kNumLfos> freeLfos, freeLfosBefore;
     VoiceContext ctx;
+    std::array<float, kNumModSources> heldPerNoteSources {};  // last combined per-note sources (held when no voice plays)
+
+    // Oversampling
+    bool nonRealtime = false;
+    int factor = 1;
+    std::array<float, kMaxVoiceBlock> osL {}, osR {};
+    dsp::Decimator decimator;
+
+    // User wavetables: see setUserWavetable().
+    struct RetiredTable
+    {
+        std::unique_ptr<UserWavetable> table;
+        uint64_t epoch;
+    };
+    std::array<std::atomic<UserWavetable*>, kNumOscillators> pendingTables {};  // nullptr = no change
+    std::array<const UserWavetable*, kNumOscillators> activeTables {};          // audio thread only
+    std::array<std::unique_ptr<UserWavetable>, kNumOscillators> ownedTables;    // message thread: latest
+    std::vector<RetiredTable> retiredTables;
+    std::atomic<uint64_t> audioEpoch { 0 };  // blocks finished by the audio thread
 
     // MIDI / performance state
     float pitchBendTarget = 0.0f, modWheelTarget = 0.0f, aftertouchTarget = 0.0f;

@@ -251,10 +251,20 @@ void Header::resized()
     r = masterLabel.getX() - 20;
     separators.push_back (r);
 
-    const int statsW = 20 + 70 + 20 + 80 + 20 + 52 + (oversampling ? 20 + 54 : 0) + 20;
+    // Voices, glide, CPU (and oversampling when the parameter exists), each as wide as its
+    // longest reading. Gaps shrink from the mockup's 20 px when oversampling needs the room.
+    statWidths = { (int) textWidth (small, "Voices 32") + 2, (int) textWidth (small, "Glide 999 ms") + 2,
+                   (int) textWidth (small, "CPU 100%") + 2 };
+    const int osW = oversampling ? (int) oversampling->idealWidth() + 4 : 0;
+    statGap = oversampling ? 16 : 20;
+    int statsW = statGap;
+    for (int w : statWidths)
+        statsW += w + statGap;
+    if (oversampling)
+        statsW += osW + statGap;
     statsArea = { r - statsW, 0, statsW, h };
     if (oversampling)
-        oversampling->setBounds (statsArea.getRight() - 20 - 54, (h - 22) / 2, 54, 22);
+        oversampling->setBounds (statsArea.getRight() - statGap - osW, (h - 22) / 2, osW, 22);
     r = statsArea.getX();
     separators.push_back (r);
     const int tw = (int) textWidth (small, "Light") + 26;
@@ -296,17 +306,17 @@ void Header::paint (juce::Graphics& g)
 
     // Voices, glide, CPU.
     g.setColour (t.muted);
-    auto st = statsArea.withTrimmedLeft (20);
+    auto st = statsArea.withTrimmedLeft (statGap);
     juce::String voices = "Voices", glide = "Glide";
     if (const int p = findParamIndex ("polyphony"); p >= 0)
         voices << " " << formatValue (ctx.specs[(size_t) p], ctx.view.value (p));
     if (const int p = findParamIndex ("glide_time"); p >= 0)
         glide << " " << formatValue (ctx.specs[(size_t) p], ctx.view.value (p));
     const juce::String cpu = "CPU " + juce::String (juce::roundToInt (ctx.proc.getCpuLoad() * 100.0f)) + "%";
-    for (auto [text, w] : { std::pair { voices, 70 }, std::pair { glide, 80 }, std::pair { cpu, 52 } })
+    for (auto [text, w] : { std::pair { voices, statWidths[0] }, std::pair { glide, statWidths[1] }, std::pair { cpu, statWidths[2] } })
     {
         g.drawText (text, st.removeFromLeft (w), juce::Justification::centredLeft, false);
-        st.removeFromLeft (20);
+        st.removeFromLeft (statGap);
     }
 
     g.drawText ("Master", masterLabel, juce::Justification::centredLeft, false);

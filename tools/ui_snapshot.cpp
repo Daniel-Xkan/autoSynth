@@ -2,7 +2,10 @@
 // docs/design/mockups and for CI (no window or audio device needed):
 //   autosynth_ui_snapshot --out <dir> [--scale 1]
 // States: main (idle), main with an AI proposal pending, main after Apply, mod matrix,
-// preset browser, settings. The proposal comes from a scripted provider (offline, no key).
+// preset browser, settings, more controls; the engine-upgrade controls (an imported user
+// wavetable, the Distortion panel with its mode, oversampling); and listen-and-refine with a
+// reference clip (mid-listening, then its proposal). Proposals come from a scripted provider
+// (offline, no key); the wavetable and the reference clip are generated here.
 
 #include "ai/MockProvider.h"
 #include "plugin/PluginEditor.h"
@@ -49,6 +52,81 @@ void pump (const std::function<bool()>& done, int timeoutMs)
     const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMs;
     while (! done() && juce::Time::getMillisecondCounter() < end)
         runLoopOnce();
+}
+
+// Holds the scripted model at its `gateAt`-th request until released, so the snapshot can catch
+// the chat panel mid-listening.
+class GatedProvider final : public ai::LlmProvider
+{
+public:
+    GatedProvider (std::shared_ptr<ai::LlmProvider> p, int gate) : inner (std::move (p)), gateAt (gate) {}
+    juce::String name() const override { return inner->name(); }
+    ai::ProviderCapabilities capabilities() const override { return inner->capabilities(); }
+    ai::ChatResponse send (const ai::ChatRequest& request, ai::CancellationToken& cancel) override
+    {
+        if (++calls == gateAt)
+            while (! open.wait (20) && ! cancel.isCancelled()) {}
+        return inner->send (request, cancel);
+    }
+    void release() { open.signal(); }
+
+private:
+    std::shared_ptr<ai::LlmProvider> inner;
+    int gateAt;
+    std::atomic<int> calls { 0 };
+    juce::WaitableEvent open { true };
+};
+
+const char* kListenScript = R"({ "responses": [
+  { "content": [ { "type": "tool_use", "id": "t1", "name": "set_parameters", "input": { "values": {
+      "osc1_position": 0.6, "filter1_cutoff": 6000, "env1_attack": 0.005, "env1_release": 0.4 } } } ], "stop_reason": "tool_use" },
+  { "content": [ { "type": "text", "text": "Draft: a bright saw pluck." } ], "stop_reason": "end_turn" },
+  { "content": [ { "type": "tool_use", "id": "t2", "name": "set_parameters", "input": { "values": {
+      "filter1_cutoff": 1400, "filter1_resonance": 0.2, "env1_release": 0.9 } } } ], "stop_reason": "tool_use" },
+  { "content": [ { "type": "text", "text": "Darker and longer, to match the clip." } ], "stop_reason": "end_turn" },
+  { "content": [ { "type": "text", "text": "Darker and longer, closer to the clip: filter 1 at 1.4 kHz with a little resonance, release 0.9 s." } ], "stop_reason": "end_turn" }
+] })";
+
+// A dark, decaying saw at C4 (2 s): the reference clip for the listening snapshots.
+juce::File writeReferenceClip (const juce::File& dir)
+{
+    const double sr = 48000.0;
+    juce::AudioBuffer<float> buf (1, (int) (sr * 2.0));
+    float lp = 0.0f;
+    for (int i = 0; i < buf.getNumSamples(); ++i)
+    {
+        const double t = i / sr;
+        const float saw = (float) (2.0 * std::fmod (t * 261.63, 1.0) - 1.0);
+        lp += 0.08f * (saw - lp);
+        buf.setSample (0, i, lp * 0.5f * (float) std::exp (-1.6 * t) * (float) juce::jmin (1.0, t / 0.01));
+    }
+    auto f = dir.getChildFile ("dark pluck.wav");
+    f.deleteFile();
+    juce::WavAudioFormat wav;
+    if (auto out = std::unique_ptr<juce::AudioFormatWriter> (wav.createWriterFor (new juce::FileOutputStream (f), sr, 1, 24, {}, 0)))
+        out->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+    return f;
+}
+
+// An 8-frame table (2048 samples a frame) morphing from a sine to a narrow pulse.
+juce::File writeUserWavetable (const juce::File& dir)
+{
+    constexpr int n = 2048, frames = 8;
+    juce::AudioBuffer<float> buf (1, n * frames);
+    for (int f = 0; f < frames; ++f)
+        for (int i = 0; i < n; ++i)
+        {
+            const double ph = (double) i / n, m = (double) f / (frames - 1);
+            const double sine = std::sin (juce::MathConstants<double>::twoPi * ph);
+            const double pulse = ph < 0.5 - 0.4 * m ? 1.0 : -1.0;
+            buf.setSample (0, f * n + i, (float) (0.8 * ((1.0 - m) * sine + m * pulse)));
+        }
+    auto file = dir.getChildFile ("Glass Morph.wav");
+    file.deleteFile();
+    juce::WavAudioFormat wav;
+    if (auto out = std::unique_ptr<juce::AudioFormatWriter> (wav.createWriterFor (new juce::FileOutputStream (file), 48000.0, 1, 24, {}, 0)))
+        out->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+    return file;
 }
 
 bool write (juce::Component& c, const juce::File& file, float scale)
@@ -125,6 +203,37 @@ int main (int argc, char** argv)
         root.show (ui::EditorRoot::Overlay::More);
         snap ("more-controls");
         root.show (ui::EditorRoot::Overlay::None);
+
+        // Engine upgrades: a user wavetable in OSC 1 (drawn from its frames, named in the menu),
+        // the Distortion panel with Mode, oversampling in the header.
+        auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("autosynth-ui-snapshot");
+        tmp.createDirectory();
+        juce::String wtError;
+        if (! proc.loadUserWavetableFile (0, writeUserWavetable (tmp), wtError))
+            std::cout << "wavetable import failed: " << wtError << "\n";
+        proc.setParameterValue ("dist_enable", 1.0f);
+        proc.setParameterValue ("oversampling", 1.0f);
+        root.main().selectEffect (0);
+        snap ("main-engine");
+
+        // Listen-and-refine against a reference clip: caught in round 1 of 3, then its proposal.
+        session.discard();
+        std::shared_ptr<ai::LlmProvider> scripted (ai::ScriptedProvider::fromJson (kListenScript, error).release());
+        auto gated = std::make_shared<GatedProvider> (scripted, 3);
+        session.setProviderForTesting (gated, "Claude");
+        session.settings().listenRounds = 3;
+        juce::String refError;
+        if (! session.setReferenceAudio (writeReferenceClip (tmp), refError))
+            std::cout << "reference not loaded: " << refError << "\n";
+        session.send ("make it sound like the reference");
+        pump ([&] { return session.listenRound() >= 0 || ! session.busy(); }, 10000);
+        snap ("main-listening");
+        gated->release();
+        pump ([&] { return ! session.busy(); }, 20000);
+        snap ("main-reference");
+        session.discard();
+        session.clearReferenceAudio();
+        tmp.deleteRecursively();
 
         ed.reset();
         session.setDark (userDark, false);

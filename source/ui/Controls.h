@@ -109,9 +109,12 @@ public:
     void paint (juce::Graphics&) override;
     void mouseUp (const juce::MouseEvent&) override;
     float idealWidth() const;
+    juce::String text() const;
     int paramIndex() const noexcept { return index; }
     std::function<void (juce::PopupMenu&)> extraItems;  // e.g. "Import wavetable..."
     std::function<void (int)> onExtraItem;
+    // Text for a choice instead of the parameter's own (empty = default), e.g. a user wavetable's name.
+    std::function<juce::String (int choice)> textFor;
 
 private:
     UiContext& ctx;

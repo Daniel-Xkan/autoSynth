@@ -308,22 +308,46 @@ public:
     explicit BusyBlock (UiContext& c) : ctx (c)
     {
         stop = makeButton ("Stop");
+        stop->setTooltip ("Stop the request (nothing is proposed)");
         stop->onClick = [this] { ctx.session.cancel(); };
         addAndMakeVisible (*stop);
+        finish = makeButton ("Finish");
+        finish->setTooltip ("Stop listening and propose the patch as it is now");
+        finish->onClick = [this] { ctx.session.stopListening(); finish->setEnabled (false); };
+        addChildComponent (*finish);
     }
     int heightFor (int) override { return 30; }
-    void resized() override { stop->setBounds (getWidth() - 60, 0, 60, 28); }
+    void resized() override
+    {
+        stop->setBounds (getWidth() - 60, 0, 60, 28);
+        finish->setBounds (stop->getX() - 8 - 68, 0, 68, 28);
+    }
+    // "Listening, round 2 of 3" while the listen-and-refine loop runs (round 0 is the draft's render).
+    juce::String status() const
+    {
+        const int r = ctx.session.listenRound(), n = ctx.session.listenRounds();
+        if (r < 0)
+            return ctx.session.providerLabel() + " is working on it";
+        if (n <= 0)
+            return "Listening";
+        return "Listening, round " + juce::String (juce::jmin (r + 1, n)) + " of " + juce::String (n);
+    }
     void paint (juce::Graphics& g) override
     {
+        const bool listening = ctx.session.listenRound() >= 0;
+        if (finish->isVisible() != listening)
+            finish->setVisible (listening);
         g.setColour (ctx.theme().muted);
         g.setFont (fonts::barlow (13.0f));
-        g.drawText (ctx.session.providerLabel() + " is working on it" + juce::String::repeatedString (".", 1 + (int) ((juce::Time::getMillisecondCounter() / 400) % 3)),
-                    0, 0, getWidth() - 70, 28, juce::Justification::centredLeft, false);
+        const int right = (listening ? finish->getX() : stop->getX()) - 10;
+        const auto dots = juce::String::repeatedString (".", 1 + (int) ((juce::Time::getMillisecondCounter() / 400) % 3));
+        g.drawText (listening ? status() : status() + dots,
+                    0, 0, right, 28, juce::Justification::centredLeft, true);
     }
 
 private:
     UiContext& ctx;
-    std::unique_ptr<juce::TextButton> stop;
+    std::unique_ptr<juce::TextButton> stop, finish;
 };
 } // namespace
 
@@ -431,12 +455,12 @@ ChatPanel::ChatPanel (UiContext& c) : ctx (c), sendButton (c, IconButton::Icon::
     input.setDescription ("Describe a sound, or what to change");
     addAndMakeVisible (input);
 
-    // PHASE 4 SLOT: reference audio input (AI listen-and-refine). Not on this branch yet; the
-    // button is present but disabled so the layout matches the design.
+    // Reference audio (phase 4): a WAV the model listens to and matches. Loaded, the button shows
+    // the clip's name and opens a menu to replace or clear it.
     reference = makeButton ("Reference audio", false, 12.0f);
     reference->getProperties().set ("text2", true);
-    reference->setEnabled (false);
-    reference->setTooltip ("Reference audio arrives with the listen-and-refine update (phase 4).");
+    reference->getProperties().set ("waveIcon", true);
+    reference->onClick = [this] { referenceClicked(); };
     addAndMakeVisible (*reference);
 
     startFrom = makeButton ("Start from current patch", false, 12.0f);
@@ -476,6 +500,45 @@ void ChatPanel::send (const juce::String& text)
         if (! fromCurrent)
             startFrom->triggerClick();  // back to the default for the next request
     }
+}
+
+void ChatPanel::referenceClicked()
+{
+    if (! ctx.session.hasReference())
+    {
+        chooseReference();
+        return;
+    }
+    juce::PopupMenu m;
+    m.addSectionHeader ("Reference: " + ctx.session.referenceName());
+    m.addItem (1, "Choose another clip...");
+    m.addItem (2, "Clear reference");
+    juce::Component::SafePointer<ChatPanel> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (reference.get()), [safe] (int r)
+    {
+        if (safe == nullptr || safe->ctx.session.busy())
+            return;
+        if (r == 1)
+            safe->chooseReference();
+        else if (r == 2)
+            safe->ctx.session.clearReferenceAudio();
+    });
+}
+
+void ChatPanel::chooseReference()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Reference audio: a clip for the AI to match (.wav)", juce::File(), "*.wav");
+    juce::Component::SafePointer<ChatPanel> safe (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [safe] (const juce::FileChooser& fc)
+                          {
+                              const auto f = fc.getResult();
+                              if (safe == nullptr || f == juce::File())
+                                  return;
+                              juce::String error;
+                              if (! safe->ctx.session.setReferenceAudio (f, error))
+                                  juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Reference not loaded", error);
+                          });
 }
 
 void ChatPanel::focusInput (const juce::String& text)
@@ -581,11 +644,20 @@ void ChatPanel::update()
     sendButton.setTooltip (busy ? "Stop the request" : "Send");
     for (auto* b : refine)
         b->setEnabled (! busy);
+    reference->setEnabled (! busy);
+    const bool hasRef = ctx.session.hasReference();
+    const auto refText = hasRef ? ctx.session.referenceName() : juce::String ("Reference audio");
+    if (reference->getButtonText() != refText)
+        reference->setButtonText (refText);
+    reference->getProperties().set ("text2", ! hasRef);
+    reference->setTooltip (hasRef ? "Requests listen and match this clip. Click to replace or clear it."
+                                  : "Pick a .wav for Claude to match: it listens to its proposal and closes the gaps");
 
     juce::String sig;
     sig << (int) ctx.session.transcript().size() << "|" << (int) ctx.session.stage() << "|" << (busy ? 1 : 0) << "|"
         << (ctx.session.pending().has_value() ? (int) ctx.session.pending()->changes.size() : -1) << "|" << (ctx.session.isB() ? 1 : 0) << "|"
-        << ctx.session.providerProblem() << "|" << ctx.session.providerLabel() << "|" << (ctx.session.isDark() ? 1 : 0);
+        << ctx.session.providerProblem() << "|" << ctx.session.providerLabel() << "|" << (ctx.session.isDark() ? 1 : 0) << "|"
+        << ctx.session.listenRound();
     if (sig != signature)
     {
         const bool grew = ! signature.isEmpty();

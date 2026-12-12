@@ -1,5 +1,7 @@
 #include "ui/LookAndFeel.h"
 
+#include <tuple>
+
 #include "ui/Fonts.h"
 
 namespace autosynth::ui
@@ -103,7 +105,26 @@ void LookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, 
         c = c.withMultipliedAlpha (0.35f);
     g.setColour (c);
     g.setFont (getTextButtonFont (b, b.getHeight()));
-    g.drawText (b.getButtonText(), b.getLocalBounds(), juce::Justification::centred, false);
+    auto area = b.getLocalBounds();
+    if ((bool) b.getProperties().getWithDefault ("waveIcon", false))
+    {
+        area.reduce (10, 0);
+        // The mockup's audio glyph (24-unit grid, 1.5 stroke) at 14 px, left of the text.
+        auto icon = area.removeFromLeft (14).withSizeKeepingCentre (14, 14).toFloat();
+        area.removeFromLeft (6);
+        juce::Path p;
+        p.startNewSubPath (3, 12); p.lineTo (5, 12);
+        for (auto [x, y0, y1] : { std::tuple { 7.0f, 8.0f, 16.0f }, { 11.0f, 5.0f, 19.0f }, { 15.0f, 9.0f, 15.0f }, { 19.0f, 11.0f, 13.0f } })
+        {
+            p.startNewSubPath (x, y0);
+            p.lineTo (x, y1);
+        }
+        const float k = icon.getWidth() / 24.0f;
+        g.strokePath (p, juce::PathStrokeType (1.5f * k), juce::AffineTransform::scale (k).translated (icon.getX(), icon.getY()));
+        g.drawText (b.getButtonText(), area, juce::Justification::centredLeft, true);
+        return;
+    }
+    g.drawText (b.getButtonText(), area, juce::Justification::centred, true);
 }
 
 void LookAndFeel::fillTextEditorBackground (juce::Graphics&, int, int, juce::TextEditor&) {}

@@ -305,15 +305,23 @@ MenuLabel::MenuLabel (UiContext& c, int paramIndex, float fontPx, juce::Justific
 
 float MenuLabel::idealWidth() const
 {
-    return textWidth (fonts::barlow (px), formatValue (ctx.specs[(size_t) index], ctx.view.shown (index))) + 2.0f;
+    return textWidth (fonts::barlow (px), text()) + 2.0f;
+}
+
+juce::String MenuLabel::text() const
+{
+    const float v = ctx.view.shown (index);
+    if (textFor)
+        if (auto custom = textFor ((int) std::lround (v)); custom.isNotEmpty())
+            return custom;
+    return formatValue (ctx.specs[(size_t) index], v);
 }
 
 void MenuLabel::paint (juce::Graphics& g)
 {
     const auto& t = ctx.theme();
-    const auto& s = ctx.specs[(size_t) index];
     const bool pend = ctx.view.hasPending (index);
-    const auto text = formatValue (s, ctx.view.shown (index));
+    const auto text = this->text();
     const auto font = fonts::barlow (px);
     const float w = juce::jmin ((float) getWidth(), textWidth (font, text) + 1.0f);
     auto r = getLocalBounds().toFloat();
