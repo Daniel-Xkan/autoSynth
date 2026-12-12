@@ -78,8 +78,18 @@ public:
     // the audio thread picks it up at the next block and smooths continuous values.
     void setParameterValueByIndex (int index, float plainValue);
 
-    // MIDI from the on-screen keyboard / test-note button (message thread -> audio thread, lock-free).
+    // MIDI from the test-note button (message thread -> audio thread, lock-free).
     void pushUiMidi (const juce::MidiMessage& m) noexcept;
+
+    // The on-screen keyboard's state. Notes played on it (mouse or computer keys, message thread)
+    // are merged into the incoming MIDI at the start of the next processBlock, so they take the
+    // same path as notes from a MIDI device or the host.
+    juce::MidiKeyboardState& getKeyboardState() noexcept { return keyboardState; }
+
+    // Whether the editor shows the on-screen keyboard. Shown by default in the standalone app,
+    // hidden by default in a plugin host; the choice is saved in the plugin state.
+    bool isKeyboardShown() const noexcept;
+    void setKeyboardShown (bool shown) noexcept { keyboardShown.store (shown ? 1 : 0); }
 
     juce::AudioProcessorValueTreeState& getState() noexcept { return apvts; }
     // Oversampling factor used by the last processed block (offline renders use 4x).
@@ -104,6 +114,10 @@ private:
     std::atomic<float> cpuLoad { 0.0f };
     double currentSampleRate = 44100.0;
     std::unique_ptr<ui::EditorSession> editorSession;
+
+    juce::MidiKeyboardState keyboardState;
+    juce::MidiBuffer keyboardMidi;  // scratch for merging; preallocated so processBlock never grows it
+    std::atomic<int> keyboardShown { -1 };  // -1: not chosen yet (use the default for this wrapper)
 
     static constexpr int kUiFifoSize = 256;
     juce::AbstractFifo uiFifo { kUiFifoSize };

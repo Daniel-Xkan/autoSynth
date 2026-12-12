@@ -55,7 +55,7 @@ The Catch2 suite (`tests/`) covers:
   all effects, mod matrix); polyphony limit, mono/legato glide; pitch bend, mod wheel, sustain
   pedal; parameter smoothing (no clicks when many knobs jump at once); random patches and random
   automation of every parameter stay finite; and **`processBlock` performs no heap allocation**
-  (checked by counting `operator new` calls), also with 4x oversampling, per-voice distortion and
+  (checked by counting `operator new` calls), also with on-screen keyboard notes, 4x oversampling, per-voice distortion and
   user wavetables being swapped between blocks.
 - **Oversampling** (`EngineUpgradeTests.cpp`): the factor follows the parameter and offline
   rendering forces 4x; a high saw (2.6 kHz) through hard-clip distortion, the Sync warp and filter

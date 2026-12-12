@@ -16,6 +16,7 @@
 #include "ui/ProposalSummary.h"
 #include "ui/Theme.h"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <set>
@@ -629,4 +630,173 @@ TEST_CASE ("the editor builds and paints in both themes with every overlay", "[u
         CHECK (root.getTransform().mat00 < 0.71f);
     }
     proc.getEditorSession().setDark (wasDark, false);
+}
+
+//==============================================================================
+namespace
+{
+juce::TextEditor* findTextEditor (juce::Component& c)
+{
+    if (auto* t = dynamic_cast<juce::TextEditor*> (&c))
+        return t;
+    for (auto* child : c.getChildren())
+        if (auto* t = findTextEditor (*child))
+            return t;
+    return nullptr;
+}
+
+// Delivers a key press the way ComponentPeer does: to the target, then up its parents until one
+// uses it. Returns the component that used it.
+juce::Component* dispatchKey (juce::Component& target, const juce::KeyPress& k)
+{
+    for (auto* c = &target; c != nullptr; c = c->getParentComponent())
+        if (c->keyPressed (k))
+            return c;
+    return nullptr;
+}
+
+juce::KeyPress typed (char c) { return juce::KeyPress (c, juce::ModifierKeys(), (juce::juce_wchar) c); }
+} // namespace
+
+TEST_CASE ("on-screen keyboard: shown on request, computer keys play, text fields keep their keys", "[ui][keyboard]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    AutoSynthProcessor proc;  // not the standalone: the keyboard starts hidden
+    proc.prepareToPlay (48000.0, 256);
+    CHECK_FALSE (proc.isKeyboardShown());
+    auto& state = proc.getKeyboardState();
+
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    auto& editor = dynamic_cast<AutoSynthEditor&> (*ed);
+    auto& root = editor.root();
+    CHECK (editor.getHeight() == EditorRoot::designHeight);
+    CHECK_FALSE (root.keysShown());
+    CHECK_FALSE (root.keyPressed (typed ('a')));  // hidden: keys are left to the host
+    CHECK_FALSE (state.isNoteOn (1, 60));
+
+    // The header's Keys button: the window grows by the strip, keeping its width.
+    root.setKeysShown (true);
+    CHECK (proc.isKeyboardShown());
+    CHECK (root.getHeight() == EditorRoot::designHeight + EditorRoot::keysHeight);
+    CHECK (editor.getWidth() == EditorRoot::designWidth);
+    CHECK (editor.getHeight() == EditorRoot::designHeight + EditorRoot::keysHeight);
+    CHECK (root.keys().isVisible());
+    CHECK (root.keys().getBottom() == root.getHeight());
+    CHECK (root.main().getBottom() <= root.keys().getY());
+
+    SECTION ("A-K row plays from middle C, W E T Y U are the black keys, Z and X shift the octave")
+    {
+        CHECK (root.keyPressed (typed ('a')));
+        CHECK (state.isNoteOn (1, 60));
+        CHECK (root.keyPressed (typed ('a')));  // auto-repeat does not retrigger
+        CHECK (root.keyPressed (typed ('w')));
+        CHECK (state.isNoteOn (1, 61));
+        CHECK (root.keyPressed (typed ('u')));
+        CHECK (state.isNoteOn (1, 70));
+        CHECK (root.keyPressed (typed ('k')));
+        CHECK (state.isNoteOn (1, 72));
+        root.keys().releaseAll();
+        CHECK_FALSE (state.isNoteOn (1, 60));
+        CHECK_FALSE (state.isNoteOn (1, 72));
+
+        CHECK (root.keyPressed (typed ('z')));
+        CHECK (root.keys().baseNote() == 48);
+        CHECK (root.keyPressed (typed ('a')));
+        CHECK (state.isNoteOn (1, 48));
+        CHECK (root.keyPressed (typed ('x')));
+        CHECK (root.keyPressed (typed ('x')));
+        CHECK (root.keys().baseNote() == 72);
+        root.keys().releaseAll();
+        CHECK_FALSE (state.isNoteOn (1, 48));  // released at the note it started, not the new octave
+
+        // Shortcuts are not notes; other keys pass through.
+        CHECK_FALSE (root.keyPressed (juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0)));
+        CHECK_FALSE (root.keyPressed (typed ('q')));
+        CHECK_FALSE (state.isNoteOn (1, 72));
+    }
+
+    SECTION ("the chat input swallows the same keys as text")
+    {
+        auto* input = findTextEditor (root.chat());
+        REQUIRE (input != nullptr);
+        input->clear();
+        for (auto c : std::string ("asdfzx wk"))
+            CHECK (dispatchKey (*input, typed (c)) == input);
+        CHECK (input->getText() == "asdfzx wk");
+        for (int n = 0; n < 128; ++n)
+            CHECK_FALSE (state.isNoteOnForChannels (0xffff, n));
+        CHECK (root.keys().baseNote() == 60);  // z and x typed, octave unchanged
+
+        // With real focus in the text field the editor does not play either, even for a key the
+        // field passed on. (Focus needs a window; skipped where none can be made.)
+        editor.addToDesktop (0);
+        editor.setVisible (true);
+        input->grabKeyboardFocus();
+        if (input->hasKeyboardFocus (false))
+        {
+            CHECK (EditorRoot::textInputHasFocus());
+            CHECK_FALSE (root.keyPressed (typed ('a')));
+            CHECK_FALSE (state.isNoteOn (1, 60));
+            root.grabKeyboardFocus();
+            CHECK_FALSE (EditorRoot::textInputHasFocus());
+            CHECK (root.keyPressed (typed ('a')));
+            CHECK (state.isNoteOn (1, 60));
+            root.keys().releaseAll();
+        }
+        editor.removeFromDesktop();
+    }
+
+    SECTION ("pressed keys are ink, in both themes")
+    {
+        const bool wasDark = proc.getEditorSession().isDark();
+        for (bool dark : { false, true })
+        {
+            proc.getEditorSession().setDark (dark, false);
+            root.applyTheme();
+            const auto& t = Theme::get (dark);
+            state.noteOn (1, 60, 0.8f);
+            auto& kb = root.keys().keyboard();
+            const auto down = kb.getRectangleForKey (60).toNearestInt() + kb.getPosition() + root.keys().getPosition();
+            const auto up = kb.getRectangleForKey (64).toNearestInt() + kb.getPosition() + root.keys().getPosition();
+            const auto img = root.createComponentSnapshot (root.getLocalBounds(), true, 1.0f);
+            CHECK (img.getPixelAt (down.getCentreX(), down.getBottom() - 25) == t.ink);
+            CHECK (img.getPixelAt (up.getCentreX(), up.getBottom() - 25) == t.paper);
+            state.noteOff (1, 60, 0.0f);
+        }
+        proc.getEditorSession().setDark (wasDark, false);
+    }
+
+    // Hiding gives the height back.
+    root.setKeysShown (false);
+    CHECK (editor.getHeight() == EditorRoot::designHeight);
+    CHECK_FALSE (proc.isKeyboardShown());
+}
+
+TEST_CASE ("on-screen keyboard choice is saved in the plugin state", "[ui][keyboard][state]")
+{
+    AutoSynthProcessor a;
+    CHECK_FALSE (a.isKeyboardShown());  // plugin default
+    a.setParameterValue ("filter1_cutoff", 1234.0f);
+    a.setKeyboardShown (true);
+    juce::MemoryBlock mb;
+    a.getStateInformation (mb);
+
+    AutoSynthProcessor b;
+    b.setStateInformation (mb.getData(), (int) mb.getSize());
+    CHECK (b.isKeyboardShown());
+    CHECK (b.getParameterValue ("filter1_cutoff") == Catch::Approx (1234.0f).epsilon (0.01));
+
+    b.setKeyboardShown (false);
+    b.getStateInformation (mb);
+    AutoSynthProcessor c;
+    c.setKeyboardShown (true);
+    c.setStateInformation (mb.getData(), (int) mb.getSize());
+    CHECK_FALSE (c.isKeyboardShown());
+
+    // A state without the editor object (older versions, plain presets) keeps the default.
+    const auto json = a.getPresetJson();
+    AutoSynthProcessor d;
+    d.setStateInformation (json.toRawUTF8(), (int) json.getNumBytesAsUTF8());
+    CHECK_FALSE (d.isKeyboardShown());
+    CHECK (json.contains ("\"editor\"") == false);
 }

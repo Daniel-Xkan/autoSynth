@@ -6,6 +6,12 @@
 namespace autosynth
 {
 
+namespace
+{
+// Room for the merged MIDI of one block (host events plus on-screen keyboard events).
+constexpr size_t kKeyboardMidiBytes = 16384;
+} // namespace
+
 juce::AudioProcessorValueTreeState::ParameterLayout AutoSynthProcessor::createLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
@@ -70,6 +76,7 @@ AutoSynthProcessor::AutoSynthProcessor()
         params.push_back (apvts.getParameter (s.id));
         jassert (rawValues.back() != nullptr && params.back() != nullptr);
     }
+    keyboardMidi.ensureSize (kKeyboardMidiBytes);
 }
 
 AutoSynthProcessor::~AutoSynthProcessor()
@@ -96,6 +103,7 @@ void AutoSynthProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     for (size_t i = 0; i < rawValues.size(); ++i)
         engine.setParameter ((int) i, rawValues[i]->load());
     engine.prepare (sampleRate, samplesPerBlock);
+    keyboardMidi.ensureSize (kKeyboardMidiBytes);
     currentSampleRate = sampleRate;
     cpuLoad.store (0.0f);
 }
@@ -143,7 +151,21 @@ void AutoSynthProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         handle (scope.startIndex2, scope.blockSize2);
     }
 
-    engine.process (buffer, midi);
+    // On-screen keyboard: its pending notes (with their relative timing) go into the same MIDI
+    // stream as the host's. The scratch buffer is preallocated, so this does not allocate; the
+    // keyboard state's lock is only ever held briefly by the message thread.
+    const int numSamples = buffer.getNumSamples();
+    keyboardMidi.clear();
+    keyboardState.processNextMidiBuffer (keyboardMidi, 0, juce::jmax (1, numSamples), true);
+    if (keyboardMidi.isEmpty())
+    {
+        engine.process (buffer, midi);
+    }
+    else
+    {
+        keyboardMidi.addEvents (midi, 0, -1, 0);
+        engine.process (buffer, keyboardMidi);
+    }
 
     if (const int n = buffer.getNumSamples(); n > 0 && currentSampleRate > 0.0)
     {
@@ -298,15 +320,35 @@ void AutoSynthProcessor::setParameterValueByIndex (int index, float plainValue)
     param->endChangeGesture();
 }
 
+bool AutoSynthProcessor::isKeyboardShown() const noexcept
+{
+    const int v = keyboardShown.load();
+    return v < 0 ? wrapperType == wrapperType_Standalone : v != 0;
+}
+
+// The plugin state is the preset JSON plus an "editor" object for window settings
+// (the on-screen keyboard). Preset files never carry "editor"; preset loading ignores it.
 void AutoSynthProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    const auto json = getPresetJson();
+    auto root = preset::toVar (getCurrentPreset());
+    if (auto* obj = root.getDynamicObject())
+    {
+        auto* editor = new juce::DynamicObject();
+        editor->setProperty ("keyboard", isKeyboardShown());
+        obj->setProperty ("editor", juce::var (editor));
+    }
+    const auto json = juce::JSON::toString (root, false) + "\n";
     destData.replaceAll (json.toRawUTF8(), json.getNumBytesAsUTF8());
 }
 
 void AutoSynthProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    loadPresetJson (juce::String::fromUTF8 (static_cast<const char*> (data), sizeInBytes));
+    const auto json = juce::String::fromUTF8 (static_cast<const char*> (data), sizeInBytes);
+    juce::var root;
+    if (juce::JSON::parse (json, root).wasOk())
+        if (auto* editor = root.getProperty ("editor", {}).getDynamicObject(); editor != nullptr && editor->hasProperty ("keyboard"))
+            setKeyboardShown ((bool) editor->getProperty ("keyboard"));
+    loadPresetJson (json);
 }
 
 juce::AudioProcessorEditor* AutoSynthProcessor::createEditor()
