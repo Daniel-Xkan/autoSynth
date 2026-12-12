@@ -57,7 +57,33 @@ target_sources(AutoSynth PRIVATE
     source/ai/PatchTools.cpp
     source/ai/Proposal.cpp
     source/ai/AiAgent.cpp
-    source/ai/AiSettings.cpp)
+    source/ai/AiSettings.cpp
+    source/ui/Theme.cpp
+    source/ui/Fonts.cpp
+    source/ui/Format.cpp
+    source/ui/ParamLayout.cpp
+    source/ui/ModRoutes.cpp
+    source/ui/ProposalSummary.cpp
+    source/ui/PresetStore.cpp
+    source/ui/EditorSession.cpp
+    source/ui/LookAndFeel.cpp
+    source/ui/Controls.cpp
+    source/ui/MainPage.cpp
+    source/ui/Header.cpp
+    source/ui/ChatPanel.cpp
+    source/ui/ModMatrixPage.cpp
+    source/ui/PresetBrowser.cpp
+    source/ui/SettingsPanel.cpp
+    source/ui/EditorRoot.cpp)
+
+# Embedded resources: Barlow (the only typeface in the UI, OFL) and the factory presets.
+file(GLOB AUTOSYNTH_FACTORY_PRESETS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/presets/*.json)
+juce_add_binary_data(AutoSynthData SOURCES
+    resources/fonts/Barlow-Regular.ttf
+    resources/fonts/Barlow-Medium.ttf
+    resources/fonts/Barlow-SemiBold.ttf
+    ${AUTOSYNTH_FACTORY_PRESETS})
+set_target_properties(AutoSynthData PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_include_directories(AutoSynth PUBLIC source)
 
@@ -77,6 +103,7 @@ target_link_libraries(AutoSynth
         juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC
+        AutoSynthData
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags)
 
@@ -104,6 +131,11 @@ autosynth_link_shared_code(AutoSynthAI)
 target_link_libraries(AutoSynthAI PRIVATE AutoSynthAiListen)
 set_target_properties(AutoSynthAI PROPERTIES OUTPUT_NAME autosynth_ai)
 
+# Renders the editor to PNGs in light and dark (design review, CI); see tools/ui_snapshot.cpp.
+add_executable(AutoSynthUiSnapshot tools/ui_snapshot.cpp)
+autosynth_link_shared_code(AutoSynthUiSnapshot)
+set_target_properties(AutoSynthUiSnapshot PROPERTIES OUTPUT_NAME autosynth_ui_snapshot)
+
 add_custom_target(export_params
     COMMAND AutoSynthParamExport ${CMAKE_SOURCE_DIR}/params/parameters.json
     DEPENDS AutoSynthParamExport
@@ -127,3 +159,6 @@ target_link_libraries(AutoSynthAiListen
     PRIVATE
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags)
+# The editor's chat panel gives the AI these ears (EditorSession). AutoSynthAnalysis links the
+# shared code in turn; CMake repeats the static libraries on the link line to resolve the cycle.
+target_link_libraries(AutoSynth PRIVATE AutoSynthAiListen)

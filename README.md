@@ -4,8 +4,9 @@ An AI-controllable wavetable synthesizer (VST3 / AU / Standalone) built with C++
 Later an AI chat will set every parameter to reach a described sound. This repository is
 at **phase 1** (the sound engine and the parameter list) plus the **engine upgrades** (oversampling,
 user wavetable import and per-voice modulation; see the sections below) and the **phase 3a AI engine**
-(prompt → tool calls → reviewable proposal, with a command-line harness; the chat UI is phase 3b). The UI is JUCE's generic
-parameter editor plus a test-note button and on-screen keyboard; the real UI comes later.
+(prompt → tool calls → reviewable proposal, with a command-line harness), sound analysis and **phase 4
+listening** (the AI hears its proposal and can match a reference clip), and the **plugin UI** (phases 2
+and 3b: the designed editor with the AI chat panel; see [docs/UI.md](docs/UI.md)).
 
 The engine is written from scratch for this project (no Vital/Serum or other GPL code).
 
@@ -93,14 +94,14 @@ parameter JSON is current and runs pluginval on the VST3 and the AU.
 ## Run
 
 - **Standalone**: `open build/AutoSynth_artefacts/Release/Standalone/AutoSynth.app`.
-  Use *Options → Audio/MIDI Settings* to pick an output and MIDI input. Without a MIDI device,
-  hold **Test note** or click the on-screen keyboard.
-- **Presets**: *Save preset… / Load preset…* in the editor read and write JSON files; *Init*
-  resets everything to defaults. Example presets live in `presets/`.
-- **User wavetables**: pick an oscillator in the box next to *Load wavetable…* and choose a `.wav`
-  (single-cycle or Serum-style). The oscillator switches to the "User" table; turn its *Wavetable
-  Position* to morph through the frames. *Save preset…* stores the table inside the preset.
-- **Oversampling**: *Oversampling* (Master group) sets 1x/2x/4x for live playing; try a high saw with
+  Use *Options → Audio/MIDI Settings* to pick an output and MIDI input. The editor is described in
+  [docs/UI.md](docs/UI.md).
+- **Presets**: the preset name in the editor's header opens the browser (factory presets from
+  `presets/` and your saved ones); *Save* writes a user preset.
+- **User wavetables**: open an oscillator's wavetable menu and choose *Import wavetable...*, then a
+  `.wav` (single-cycle or Serum-style). The oscillator switches to the imported table (the menu
+  shows its name); turn *Position* to morph through the frames. Saved presets store the table.
+- **Oversampling**: the *1x / 2x / 4x* menu in the editor's header (parameter *Oversampling*) sets the factor for live playing; try a high saw with
   Hard Clip distortion at 1x and 4x to hear the difference.
 - **Offline render** (no audio device needed, always 4x oversampling):
 
@@ -194,7 +195,7 @@ before base64 (a full 256-frame table is about 2.8 MB of JSON).
 | Voices | Poly (1–32 voices, oldest-note stealing), Mono, Legato; glide (legato-only or always); pitch-bend range; velocity sensitivity; transpose, master tune, pitch offset; sustain pedal (CC64), mod wheel (CC1), channel/poly aftertouch, all-notes-off/all-sound-off. |
 
 Real-time behaviour: all memory is allocated in `prepareToPlay`; `processBlock` takes no locks
-and never allocates (the on-screen keyboard reaches the audio thread through a lock-free FIFO).
+and never allocates (UI notes, such as the proposal audition, reach the audio thread through a lock-free FIFO).
 Continuous parameters are smoothed (30 ms, in normalised space) and modulation is computed every
 16 samples with per-sample ramps on gains, so many knobs can move at once without zipper noise.
 
@@ -392,7 +393,7 @@ source/dsp/       Wavetable bank, user wavetable import, oversampling (decimator
 source/engine/    SynthEngine (MIDI, voice allocation, smoothing, mod matrix) and Voice
 source/effects/   EffectsChain
 source/preset/    Preset JSON read/write
-source/plugin/    JUCE AudioProcessor and the test editor
+source/plugin/    JUCE AudioProcessor and the editor window (the UI itself is in source/ui/)
 source/ai/        AI engine: providers, tools, proposals, agent loop, key storage (docs/AI.md)
 source/render/    Offline note rendering
 tools/            autosynth_param_export, autosynth_render, autosynth_ai
@@ -407,7 +408,6 @@ presets/          Example presets
 
 ## Known simplifications
 
-- The editor is JUCE's generic editor; there is no custom UI or wavetable display yet.
 - Wavetables can be imported but not drawn or edited, and there is no wavetable display.
 - Effects after the distortion are global; per-note modulation of them is combined over the
   sounding voices as described above (not truly per note).

@@ -1,0 +1,359 @@
+#include "ui/Header.h"
+
+#include "plugin/PluginProcessor.h"
+#include "ui/Fonts.h"
+#include "ui/Format.h"
+#include "ui/LookAndFeel.h"
+
+namespace autosynth::ui
+{
+
+//==============================================================================
+IconButton::IconButton (UiContext& c, Icon i, bool b, bool p) : juce::Button ({}), ctx (c), icon (i), bordered (b), primary (p)
+{
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void IconButton::drawIcon (juce::Graphics& g, Icon icon, juce::Rectangle<float> box, juce::Colour c, float stroke)
+{
+    const float s = box.getWidth() / 24.0f;
+    auto P = [&] (float x, float y) { return juce::Point<float> (box.getX() + x * s, box.getY() + y * s); };
+    juce::Path p;
+    switch (icon)
+    {
+        case Icon::Prev:
+            p.startNewSubPath (P (15, 5));
+            p.lineTo (P (8, 12));
+            p.lineTo (P (15, 19));
+            break;
+        case Icon::Next:
+            p.startNewSubPath (P (9, 5));
+            p.lineTo (P (16, 12));
+            p.lineTo (P (9, 19));
+            break;
+        case Icon::Undo:
+            p.startNewSubPath (P (9, 14));
+            p.lineTo (P (4, 9));
+            p.lineTo (P (9, 4));
+            p.startNewSubPath (P (4, 9));
+            p.lineTo (P (14, 9));
+            p.addCentredArc (box.getX() + 14 * s, box.getY() + 15 * s, 6 * s, 6 * s, 0.0f, 0.0f, juce::MathConstants<float>::pi);
+            p.lineTo (P (11, 21));
+            break;
+        case Icon::Redo:
+            p.startNewSubPath (P (15, 14));
+            p.lineTo (P (20, 9));
+            p.lineTo (P (15, 4));
+            p.startNewSubPath (P (20, 9));
+            p.lineTo (P (10, 9));
+            p.addCentredArc (box.getX() + 10 * s, box.getY() + 15 * s, 6 * s, 6 * s, 0.0f, 0.0f, -juce::MathConstants<float>::pi);
+            p.lineTo (P (13, 21));
+            break;
+        case Icon::Send:
+            p.startNewSubPath (P (5, 12));
+            p.lineTo (P (19, 12));
+            p.startNewSubPath (P (13, 6));
+            p.lineTo (P (19, 12));
+            p.lineTo (P (13, 18));
+            break;
+        case Icon::Stop:
+            g.setColour (c);
+            g.fillRect (juce::Rectangle<float> (P (7, 7), P (17, 17)));
+            return;
+        case Icon::Wave:
+            for (auto [x, y0, y1] : { std::tuple { 3.0f, 11.0f, 13.0f }, std::tuple { 7.0f, 8.0f, 16.0f }, std::tuple { 11.0f, 5.0f, 19.0f },
+                                      std::tuple { 15.0f, 9.0f, 15.0f }, std::tuple { 19.0f, 11.0f, 13.0f } })
+            {
+                p.startNewSubPath (P (x, y0));
+                p.lineTo (P (x, y1));
+            }
+            break;
+    }
+    g.setColour (c);
+    g.strokePath (p, juce::PathStrokeType (stroke * s));
+}
+
+void IconButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
+{
+    const auto& t = ctx.theme();
+    const float alpha = isEnabled() ? 1.0f : 0.35f;
+    auto r = getLocalBounds().toFloat();
+    if (primary)
+    {
+        g.setColour (t.ink.withMultipliedAlpha (alpha));
+        g.fillRect (r);
+    }
+    else
+    {
+        if ((highlighted || down) && isEnabled())
+        {
+            g.setColour (t.fill);
+            g.fillRect (r);
+        }
+        if (bordered)
+        {
+            g.setColour (t.rule.withMultipliedAlpha (alpha));
+            g.drawRect (r, 1.0f);
+        }
+    }
+    drawIcon (g, icon, juce::Rectangle<float> (14.0f, 14.0f).withCentre (r.getCentre()), (primary ? t.paper : t.ink).withMultipliedAlpha (alpha),
+              primary ? 2.0f : 1.5f);
+}
+
+//==============================================================================
+// Master level: a hairline with a 3 px ink bar, dragged horizontally.
+struct Header::MasterBar final : public juce::Component, public juce::SettableTooltipClient
+{
+    MasterBar (UiContext& c, int p) : ctx (c), index (p)
+    {
+        if (index >= 0)
+        {
+            attachment = std::make_unique<juce::ParameterAttachment> (*ctx.param (index), [this] (float) { repaint(); }, nullptr);
+            attachment->sendInitialUpdate();
+            setTooltip (juce::String (ctx.specs[(size_t) index].description));
+        }
+        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+    }
+    void paint (juce::Graphics& g) override
+    {
+        if (index < 0)
+            return;
+        const auto& t = ctx.theme();
+        const float y = std::round ((float) getHeight() * 0.5f);
+        g.setColour (t.rule);
+        g.fillRect (0.0f, y, (float) getWidth(), 1.0f);
+        const auto& s = ctx.specs[(size_t) index];
+        const bool pend = ctx.view.hasPending (index);
+        const float v = juce::jlimit (0.0f, 1.0f, s.toNormalised (ctx.view.shown (index)));
+        g.setColour (pend ? t.red : t.ink);
+        g.fillRect (0.0f, y - 1.0f, v * (float) getWidth(), 3.0f);
+    }
+    void set (const juce::MouseEvent& e)
+    {
+        if (index < 0)
+            return;
+        const auto& s = ctx.specs[(size_t) index];
+        attachment->setValueAsPartOfGesture (s.fromNormalised (juce::jlimit (0.0f, 1.0f, e.position.x / (float) getWidth())));
+    }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (index < 0)
+            return;
+        if (e.getNumberOfClicks() > 1)
+        {
+            attachment->setValueAsCompleteGesture (ctx.specs[(size_t) index].defaultValue);
+            return;
+        }
+        attachment->beginGesture();
+        set (e);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override { set (e); }
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (index >= 0)
+            attachment->endGesture();
+    }
+
+    UiContext& ctx;
+    int index;
+    std::unique_ptr<juce::ParameterAttachment> attachment;
+};
+
+//==============================================================================
+Header::Header (UiContext& c)
+    : ctx (c), prev (c, IconButton::Icon::Prev, false), next (c, IconButton::Icon::Next, false), undo (c, IconButton::Icon::Undo, true),
+      redo (c, IconButton::Icon::Redo, true)
+{
+    save = makeButton ("Save");
+    save->getProperties().set ("inkBorder", true);
+    theme = makeButton ("Dark", false, 12.0f);
+    a = makeButton ("A");
+    b = makeButton ("B");
+    for (auto* x : { a.get(), b.get() })
+    {
+        x->getProperties().set ("noBorder", true);
+        x->getProperties().set ("fontPx", 13.0);
+        x->setClickingTogglesState (true);
+    }
+    for (juce::Component* x : { (juce::Component*) &prev, (juce::Component*) &next, (juce::Component*) &undo, (juce::Component*) &redo,
+                                (juce::Component*) save.get(), (juce::Component*) theme.get(), (juce::Component*) a.get(), (juce::Component*) b.get() })
+        addAndMakeVisible (x);
+    prev.setTooltip ("Previous preset");
+    next.setTooltip ("Next preset");
+    undo.setTooltip ("Undo the last applied AI change");
+    redo.setTooltip ("Redo");
+    theme->setTooltip ("Switch light or dark");
+
+    prev.onClick = [this] { ctx.session.stepPreset (-1); };
+    next.onClick = [this] { ctx.session.stepPreset (1); };
+    undo.onClick = [this] { ctx.session.undo(); };
+    redo.onClick = [this] { ctx.session.redo(); };
+    save->onClick = [this] { if (onSave) onSave(); };
+    a->onClick = [this] { ctx.session.selectAB (false); update(); };
+    b->onClick = [this] { ctx.session.selectAB (true); update(); };
+    theme->onClick = [this]
+    {
+        ctx.session.setDark (! ctx.session.isDark());
+        if (ctx.onThemeChanged)
+            ctx.onThemeChanged();
+    };
+
+    const auto layout = buildMainLayout();
+    master = std::make_unique<MasterBar> (ctx, layout.masterVolume);
+    addAndMakeVisible (*master);
+    // Oversampling (engine upgrades) sits with the voice readouts when the parameter exists.
+    if (const int os = findParamIndex ("oversampling"); os >= 0 && ctx.specs[(size_t) os].type == ParamType::Choice)
+    {
+        oversampling = std::make_unique<MenuLabel> (ctx, os, 12.0f, juce::Justification::centredLeft);
+        addAndMakeVisible (*oversampling);
+    }
+    update();
+}
+
+Header::~Header() = default;
+
+void Header::resized()
+{
+    const int h = getHeight() - 1;
+    separators.clear();
+    nameCell = { 0, 0, 160, h };
+    int x = 160;
+    separators.push_back (x);
+    x += 12;
+    prev.setBounds (x, (h - 32) / 2, 32, 32);
+    x += 36;
+    presetArea = { x, 0, 260, h };
+    x += 264;
+    next.setBounds (x, (h - 32) / 2, 32, 32);
+    x += 32 + 12;
+    separators.push_back (x);
+    x += 16;
+    save->setBounds (x, (h - 30) / 2, 58, 30);
+    x += 66;
+    undo.setBounds (x, (h - 30) / 2, 32, 30);
+    x += 40;
+    redo.setBounds (x, (h - 30) / 2, 32, 30);
+    x += 32 + 16;
+    separators.push_back (x);
+    x += 16;
+    compareLabel = { x, 0, 52, h };
+    x += 52 + 10;
+    a->setBounds (x + 1, (h - 28) / 2, 34, 28);
+    b->setBounds (x + 36, (h - 28) / 2, 34, 28);
+    x += 71 + 16;
+    separators.push_back (x);
+
+    int r = getWidth();
+    const auto small = fonts::barlow (12.0f);
+    masterValue = { r - 20 - 46, 0, 46, h };
+    master->setBounds (masterValue.getX() - 10 - 96, (h - 9) / 2, 96, 9);
+    masterLabel = { master->getX() - 10 - 40, 0, 40, h };
+    r = masterLabel.getX() - 20;
+    separators.push_back (r);
+
+    // Voices, glide, CPU (and oversampling when the parameter exists), each as wide as its
+    // longest reading. Gaps shrink from the mockup's 20 px when oversampling needs the room.
+    statWidths = { (int) textWidth (small, "Voices 32") + 2, (int) textWidth (small, "Glide 999 ms") + 2,
+                   (int) textWidth (small, "CPU 100%") + 2 };
+    const int osW = oversampling ? (int) oversampling->idealWidth() + 4 : 0;
+    statGap = oversampling ? 16 : 20;
+    int statsW = statGap;
+    for (int w : statWidths)
+        statsW += w + statGap;
+    if (oversampling)
+        statsW += osW + statGap;
+    statsArea = { r - statsW, 0, statsW, h };
+    if (oversampling)
+        oversampling->setBounds (statsArea.getRight() - statGap - osW, (h - 22) / 2, osW, 22);
+    r = statsArea.getX();
+    separators.push_back (r);
+    const int tw = (int) textWidth (small, "Light") + 26;
+    theme->setBounds (r - 16 - tw, (h - 30) / 2, tw, 30);
+}
+
+void Header::paint (juce::Graphics& g)
+{
+    const auto& t = ctx.theme();
+    g.setColour (t.ink);
+    g.fillRect (0, getHeight() - 1, getWidth(), 1);
+    g.setColour (t.rule);
+    for (int x : separators)
+        g.fillRect (x, 0, 1, getHeight() - 1);
+
+    g.setColour (t.ink);
+    g.setFont (fonts::barlow (17.0f, fonts::Weight::SemiBold));
+    g.drawText ("autoSynth", nameCell.withTrimmedLeft (20), juce::Justification::centredLeft, false);
+
+    const auto nameFont = fonts::barlow (15.0f, fonts::Weight::Medium);
+    const auto name = ctx.proc.presetName;
+    const float nw = juce::jmin ((float) presetArea.getWidth() - 90.0f, textWidth (nameFont, name));
+    g.setFont (nameFont);
+    g.drawText (name, juce::Rectangle<float> ((float) presetArea.getX(), 0.0f, nw + 2.0f, (float) presetArea.getHeight()),
+                juce::Justification::centredLeft, true);
+    g.setFont (fonts::barlow (12.0f));
+    g.setColour (ctx.session.editedNotSaved() ? t.red : t.muted);
+    g.drawText (ctx.session.presetSourceText(),
+                juce::Rectangle<float> ((float) presetArea.getX() + nw + 10.0f, 2.0f, 120.0f, (float) presetArea.getHeight()),
+                juce::Justification::centredLeft, false);
+
+    g.setColour (t.muted);
+    g.drawText ("Compare", compareLabel, juce::Justification::centredLeft, false);
+    const auto box = a->getBounds().getUnion (b->getBounds()).expanded (1).toFloat();
+    const float abAlpha = ctx.session.hasAB() ? 1.0f : 0.35f;
+    g.setColour (t.ink.withMultipliedAlpha (abAlpha));
+    g.drawRect (box, 1.0f);
+    g.fillRect ((float) b->getX() - 1.0f, box.getY(), 1.0f, box.getHeight());
+
+    // Voices, glide, CPU.
+    g.setColour (t.muted);
+    auto st = statsArea.withTrimmedLeft (statGap);
+    juce::String voices = "Voices", glide = "Glide";
+    if (const int p = findParamIndex ("polyphony"); p >= 0)
+        voices << " " << formatValue (ctx.specs[(size_t) p], ctx.view.value (p));
+    if (const int p = findParamIndex ("glide_time"); p >= 0)
+        glide << " " << formatValue (ctx.specs[(size_t) p], ctx.view.value (p));
+    const juce::String cpu = "CPU " + juce::String (juce::roundToInt (ctx.proc.getCpuLoad() * 100.0f)) + "%";
+    for (auto [text, w] : { std::pair { voices, statWidths[0] }, std::pair { glide, statWidths[1] }, std::pair { cpu, statWidths[2] } })
+    {
+        g.drawText (text, st.removeFromLeft (w), juce::Justification::centredLeft, false);
+        st.removeFromLeft (statGap);
+    }
+
+    g.drawText ("Master", masterLabel, juce::Justification::centredLeft, false);
+    if (const int p = findParamIndex ("master_volume"); p >= 0)
+    {
+        g.setColour (ctx.view.hasPending (p) ? t.red : t.ink);
+        g.drawText (formatValue (ctx.specs[(size_t) p], ctx.view.shown (p)), masterValue, juce::Justification::centredLeft, false);
+    }
+}
+
+void Header::mouseUp (const juce::MouseEvent& e)
+{
+    if (presetArea.contains (e.getPosition()) && ctx.openPresets)
+        ctx.openPresets();
+}
+
+void Header::mouseMove (const juce::MouseEvent& e)
+{
+    const bool overPreset = presetArea.contains (e.getPosition());
+    setMouseCursor (overPreset ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    setTooltip (overPreset ? "Open the preset browser" : "");
+}
+
+void Header::update()
+{
+    undo.setEnabled (ctx.session.canUndo());
+    redo.setEnabled (ctx.session.canRedo());
+    const bool ab = ctx.session.hasAB();
+    a->setEnabled (ab);
+    b->setEnabled (ab);
+    a->setToggleState (ab && ! ctx.session.isB(), juce::dontSendNotification);
+    b->setToggleState (ab && ctx.session.isB(), juce::dontSendNotification);
+    theme->setButtonText (ctx.session.isDark() ? "Light" : "Dark");
+    master->repaint();
+    if (oversampling)
+        oversampling->repaint();
+    repaint();
+}
+
+} // namespace autosynth::ui

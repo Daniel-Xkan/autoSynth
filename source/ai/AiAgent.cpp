@@ -330,14 +330,17 @@ AiSession::~AiSession()
 
 bool AiSession::sendPrompt (const juce::String& text, std::function<void (const TurnResult&)> onDone)
 {
+    // Read the starting patch here, on the caller's thread; the worker only sees the copy.
+    return sendPrompt (text, controller.workingBase(), std::move (onDone));
+}
+
+bool AiSession::sendPrompt (const juce::String& text, std::vector<float> base, std::function<void (const TurnResult&)> onDone)
+{
     if (busy.exchange (true))
         return false;
     if (worker.joinable())
         worker.join();
     cancelToken.reset();
-
-    // Read the starting patch here, on the caller's thread; the worker only sees the copy.
-    auto base = controller.workingBase();
     // The listener hears the live user wavetables (the AI only changes parameters).
     if (listenerImpl != nullptr)
         listenerImpl->setUserWavetables (patchTarget.getUserWavetables());

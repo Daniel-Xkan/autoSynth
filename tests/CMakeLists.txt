@@ -10,7 +10,8 @@ add_executable(AutoSynthTests
     EngineTests.cpp
     EngineUpgradeTests.cpp
     AiTests.cpp
-    AiListenTests.cpp)
+    AiListenTests.cpp
+    UiTests.cpp)
 
 autosynth_link_shared_code(AutoSynthTests)
 target_link_libraries(AutoSynthTests PRIVATE Catch2::Catch2WithMain AutoSynthAiListen)
@@ -33,6 +34,10 @@ set_tests_properties(ai_harness_mock_roundtrip PROPERTIES FIXTURES_SETUP ai_harn
 add_test(NAME ai_harness_mock_outputs
     COMMAND ${CMAKE_COMMAND} -E sha256sum ${AI_HARNESS_OUT}/mock_pad.json ${AI_HARNESS_OUT}/mock_pad.wav ${AI_HARNESS_OUT}/mock_pad.log.json)
 set_tests_properties(ai_harness_mock_outputs PROPERTIES FIXTURES_REQUIRED ai_harness)
+
+# Renders the editor in every state, light and dark (headless; also the design-review screenshots).
+add_test(NAME ui_snapshots
+    COMMAND AutoSynthUiSnapshot --out ${CMAKE_BINARY_DIR}/ui-snapshots)
 
 # Listen-and-refine with a reference clip (offline): render a reference preset to a WAV, then let
 # the scripted model close the gaps over three rounds. The log shows each round's measurements and gaps.
