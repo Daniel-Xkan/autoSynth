@@ -306,6 +306,46 @@ TEST_CASE ("tool definitions and system prompt come from the parameter list", "[
     CHECK (buildSystemPrompt (fromFile) == prompt);
 }
 
+TEST_CASE ("the AI sees the engine-upgrade parameters (oversampling, distortion mode, user wavetables)", "[ai][tools]")
+{
+    // The parameters added by the engine upgrades are in the catalogue the model reads...
+    const auto prompt = buildSystemPrompt();
+    CHECK (prompt.contains ("oversampling: 1x|2x|4x, def 2x"));
+    CHECK (prompt.contains ("dist_mode: Global|Per Voice, def Global"));
+    CHECK (prompt.contains ("Digital Steps|User"));
+
+    // ...and the committed params/parameters.json (what the UI and AI read) lists them too.
+    std::vector<ParamSpec> fromFile;
+    juce::String error;
+    REQUIRE (parameterListFromJson (sourceDir.getChildFile ("params/parameters.json").loadFileAsString(), fromFile, error));
+    const auto inFile = [&] (const char* id)
+    {
+        return std::any_of (fromFile.begin(), fromFile.end(), [&] (const ParamSpec& s) { return s.id == id; });
+    };
+    CHECK (inFile ("oversampling"));
+    CHECK (inFile ("dist_mode"));
+    CHECK (fromFile.size() == parameterList().size());
+
+    // The tools accept them.
+    PatchToolbox tb (defaults());
+    const auto out = tb.execute ("set_parameters", parse (R"({"values": {"oversampling": "4x", "dist_mode": "per voice"}})"));
+    CHECK_FALSE (out.isError);
+    const auto r = parse (out.result);
+    CHECK (r["applied"]["oversampling"].toString() == "4x");
+    CHECK (r["applied"]["dist_mode"].toString() == "Per Voice");
+    CHECK (tb.patch()[(size_t) idx ("oversampling")] == 2.0f);
+    CHECK (tb.patch()[(size_t) idx ("dist_mode")] == 1.0f);
+
+    // load_wavetable offers the "User" table next to the built-in ones.
+    const auto defs = PatchToolbox::definitions (nullptr);
+    const auto wt = std::find_if (defs.begin(), defs.end(), [] (const ToolDefinition& d) { return d.name == "load_wavetable"; });
+    REQUIRE (wt != defs.end());
+    const auto* options = wt->inputSchema["properties"]["wavetable"]["enum"].getArray();
+    REQUIRE (options != nullptr);
+    CHECK (options->contains ("User"));
+    CHECK (options->contains ("Basic Shapes"));
+}
+
 //==============================================================================
 TEST_CASE ("Claude request body and headers", "[ai][claude]")
 {

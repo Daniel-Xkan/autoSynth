@@ -33,6 +33,7 @@ int main (int argc, char** argv)
             return 1;
         }
     }
+    proc.setNonRealtime (true);  // offline: highest oversampling
 
     const auto audio = autosynth::render::renderNote (proc, settings);
     juce::String error;
