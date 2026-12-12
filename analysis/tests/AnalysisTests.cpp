@@ -10,6 +10,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <random>
 
@@ -436,4 +437,91 @@ TEST_CASE ("WAV round trip keeps the measurements", "[analysis]")
 
     AudioClip none;
     CHECK_FALSE (readAudioFile (juce::File ("/nonexistent/x.wav"), none, error));
+}
+
+namespace
+{
+float choiceValue (const char* id, const std::string& text)
+{
+    const auto& c = parameterList()[(size_t) paramIndex (id)].choices;
+    const auto it = std::find (c.begin(), c.end(), text);
+    REQUIRE (it != c.end());
+    return (float) (it - c.begin());
+}
+
+// A single-cycle square table, as if imported from a WAV.
+WavetableData squareTable()
+{
+    std::vector<float> s (2048);
+    for (size_t i = 0; i < s.size(); ++i)
+        s[i] = i < s.size() / 2 ? 1.0f : -1.0f;
+    const auto r = wavetable_import::fromSamples (s.data(), (int) s.size(), 2048, "Square");
+    REQUIRE (r.ok);
+    return r.data;
+}
+} // namespace
+
+TEST_CASE ("Analysis renders hear what the plugin's offline render plays", "[analysis][render]")
+{
+    SECTION ("an embedded user wavetable is played, not Basic Shapes")
+    {
+        // Init, oscillator 1 on User, unfiltered; the same values with and without the table.
+        preset::Preset withTable { "User Square", preset::defaultValues() };
+        withTable.values[(size_t) paramIndex ("osc1_wavetable")] = choiceValue ("osc1_wavetable", "User");
+        withTable.values[(size_t) paramIndex ("osc1_position")] = 0.0f;
+        withTable.values[(size_t) paramIndex ("filter1_enable")] = 0.0f;
+        withTable.wavetables[0] = squareTable();
+
+        // Through the preset file path, as autosynth_analyze and the AI read a saved preset.
+        juce::TemporaryFile tmp (".json");
+        REQUIRE (tmp.getFile().replaceWithText (preset::toJson (withTable)));
+        const auto settings = RenderSettings::singleNote (48, 100, 1.0, 0.5);
+        AudioClip userClip;
+        preset::Preset loaded;
+        juce::String error;
+        REQUIRE (renderPresetFile (tmp.getFile(), settings, userClip, loaded, error));
+        REQUIRE (loaded.wavetables[0].isValid());
+
+        preset::Preset basic = withTable;
+        basic.wavetables = {};
+        const auto user = analyse (userClip);
+        const auto shapes = analyse (renderPreset (basic, settings));
+        REQUIRE_FALSE (user.silent);
+        REQUIRE_FALSE (shapes.silent);
+        INFO ("centroid: user " << user.centroidHz << " Hz, basic shapes " << shapes.centroidHz
+              << " Hz; flatness: user " << user.flatness << ", basic shapes " << shapes.flatness);
+        // A square is far brighter than Basic Shapes' first frame (a sine).
+        CHECK (user.centroidHz > 2.0 * shapes.centroidHz);
+        CHECK (user.pitchHz == Approx (shapes.pitchHz).epsilon (0.01));
+
+        // renderValues with the tables directly is the same render.
+        CHECK (renderValues (withTable.values, withTable.wavetables, settings).left == userClip.left);
+        // Without them, User falls back to Basic Shapes, as in the plugin.
+        CHECK (renderValues (withTable.values, settings).left == renderPreset (basic, settings).left);
+    }
+
+    SECTION ("the render always runs at 4x oversampling, whatever the patch says")
+    {
+        // A hard-clipped high saw: the oversampling factor changes the aliasing a lot.
+        auto values = preset::defaultValues();
+        values[(size_t) paramIndex ("osc1_position")] = 2.0f / 3.0f;
+        values[(size_t) paramIndex ("filter1_enable")] = 0.0f;
+        values[(size_t) paramIndex ("dist_enable")] = 1.0f;
+        values[(size_t) paramIndex ("dist_type")] = choiceValue ("dist_type", "Hard Clip");
+        values[(size_t) paramIndex ("dist_drive")] = 24.0f;
+        const auto settings = RenderSettings::singleNote (100, 100, 0.3, 0.1);
+
+        std::vector<std::vector<float>> clips;
+        for (const char* factor : { "1x", "2x", "4x" })
+        {
+            INFO ("oversampling parameter " << factor);
+            values[(size_t) paramIndex ("oversampling")] = choiceValue ("oversampling", factor);
+            RenderInfo info;
+            clips.push_back (renderValues (values, settings, &info).left);
+            CHECK (info.oversamplingFactor == 4);
+        }
+        // The parameter has no effect offline: the three renders are identical.
+        CHECK (clips[0] == clips[2]);
+        CHECK (clips[1] == clips[2]);
+    }
 }

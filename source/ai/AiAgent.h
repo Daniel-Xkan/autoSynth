@@ -143,6 +143,7 @@ private:
     std::unique_ptr<LlmProvider> providerImpl;
     std::unique_ptr<SoundListener> listenerImpl;
     AiAgent agentImpl;
+    PatchTarget& patchTarget;
     ProposalController controller;
     Dispatcher dispatch;
     CancellationToken cancelToken;

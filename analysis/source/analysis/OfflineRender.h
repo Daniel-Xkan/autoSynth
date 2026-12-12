@@ -2,10 +2,14 @@
 
 // Headless, offline render of a preset through the real SynthEngine (no plugin wrapper,
 // no audio device, no GUI). Deterministic: the same preset and settings give the same audio.
+// Renders match the plugin's offline (non-realtime) render: the engine runs at its highest
+// oversampling factor whatever the patch's oversampling parameter says, and oscillators set
+// to the User wavetable play the preset's embedded tables.
 
 #include "analysis/AudioClip.h"
 #include "preset/Preset.h"
 
+#include <array>
 #include <vector>
 
 namespace autosynth::analysis
@@ -38,9 +42,24 @@ struct RenderSettings
     double totalSeconds() const noexcept { return lastNoteOff() + tailSeconds; }
 };
 
-// Renders `values` (plain parameter values, indexed like parameterList()).
-AudioClip renderValues (const std::vector<float>& values, const RenderSettings& settings);
-AudioClip renderPreset (const preset::Preset& preset, const RenderSettings& settings);
+// Imported user wavetables, one per oscillator (an invalid entry = none), as presets store them.
+using UserWavetables = std::array<WavetableData, kNumOscillators>;
+
+// Facts about a finished render (for tests and diagnostics).
+struct RenderInfo
+{
+    int oversamplingFactor = 0;  // engine oversampling used for the render (always the highest)
+};
+
+// Renders `values` (plain parameter values, indexed like parameterList()) with the given user
+// wavetables. Mip-mapping the tables allocates; it happens on the calling thread, before
+// rendering starts (never call this from the audio thread).
+AudioClip renderValues (const std::vector<float>& values, const UserWavetables& wavetables,
+                        const RenderSettings& settings, RenderInfo* info = nullptr);
+// Same, without user wavetables (an oscillator set to User plays Basic Shapes).
+AudioClip renderValues (const std::vector<float>& values, const RenderSettings& settings, RenderInfo* info = nullptr);
+// Renders the preset's values and its embedded wavetables.
+AudioClip renderPreset (const preset::Preset& preset, const RenderSettings& settings, RenderInfo* info = nullptr);
 
 // Loads a preset JSON file and renders it. Returns false and fills `error` on failure.
 bool renderPresetFile (const juce::File& presetFile, const RenderSettings& settings,

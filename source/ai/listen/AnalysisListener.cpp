@@ -86,7 +86,7 @@ Hearing AnalysisListener::listen (const std::vector<float>& patch, const ListenN
     }
     auto settings = RenderSettings::singleNote (juce::jlimit (0, 127, note.note), juce::jlimit (1, 127, note.velocity),
                                                 juce::jlimit (0.05, 8.0, note.holdSeconds), juce::jlimit (0.0, 8.0, note.tailSeconds));
-    const auto clip = renderValues (patch, settings);
+    const auto clip = renderValues (patch, wavetables, settings);
     if (cancel.isCancelled())
     {
         h.error = "cancelled";

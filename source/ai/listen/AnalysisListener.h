@@ -6,6 +6,7 @@
 // the engine's shared code.
 
 #include "ai/Listening.h"
+#include "analysis/OfflineRender.h"
 #include "analysis/SoundFeatures.h"
 
 #include <optional>
@@ -18,6 +19,7 @@ class AnalysisListener final : public SoundListener
 public:
     Hearing listen (const std::vector<float>& patch, const ListenNote& note, const juce::String& what,
                     CancellationToken& cancel) override;
+    void setUserWavetables (const std::array<WavetableData, kNumOscillators>& tables) override { wavetables = tables; }
 
     bool setReferenceAudio (const juce::File& file, juce::String& error) override;
     void clearReferenceAudio() override;
@@ -29,6 +31,7 @@ public:
     bool setReferenceFeatures (const analysis::SoundFeatures& features, const juce::String& name, juce::String& error);
 
 private:
+    analysis::UserWavetables wavetables {};
     std::optional<analysis::SoundFeatures> reference;
     juce::String refName;
     juce::var refForModel;

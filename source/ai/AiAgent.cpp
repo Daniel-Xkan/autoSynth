@@ -309,7 +309,7 @@ TurnResult AiAgent::runTurn (const juce::String& userText, const std::vector<flo
 
 //==============================================================================
 AiSession::AiSession (std::unique_ptr<LlmProvider> p, PatchTarget& target, const PresetLibrary* presets, Dispatcher d)
-    : providerImpl (std::move (p)), agentImpl (*providerImpl, presets), controller (target), dispatch (std::move (d))
+    : providerImpl (std::move (p)), agentImpl (*providerImpl, presets), patchTarget (target), controller (target), dispatch (std::move (d))
 {
     if (! dispatch)
         dispatch = [] (std::function<void()> fn)
@@ -338,6 +338,9 @@ bool AiSession::sendPrompt (const juce::String& text, std::function<void (const 
 
     // Read the starting patch here, on the caller's thread; the worker only sees the copy.
     auto base = controller.workingBase();
+    // The listener hears the live user wavetables (the AI only changes parameters).
+    if (listenerImpl != nullptr)
+        listenerImpl->setUserWavetables (patchTarget.getUserWavetables());
     worker = std::thread ([this, prompt = text, startPatch = std::move (base), callback = std::move (onDone)]
     {
         dispatch ([this, stillAlive = alive, userPrompt = prompt, turn = agentImpl.runTurn (prompt, startPatch, cancelToken), callback]
