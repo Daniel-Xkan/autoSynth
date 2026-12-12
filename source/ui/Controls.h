@@ -59,6 +59,7 @@ public:
     // Navigation, wired by the editor root.
     std::function<void()> openModMatrix, openPresets, openMore, openSettings, closeOverlay;
     std::function<void()> onThemeChanged;
+    std::function<void()> toggleKeys;  // shows or hides the on-screen keyboard
     std::function<void (const juce::String& text, bool sendNow)> askClaude;  // fills (or sends) the chat input
 
 private:
