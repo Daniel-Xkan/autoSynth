@@ -385,3 +385,45 @@ TEST_CASE ("with a reference clip the gaps shrink over the rounds and the user g
         CHECK_FALSE (session.agent().listener()->hasReference());
     }
 }
+
+TEST_CASE ("listening hears the live patch's user wavetables", "[ai][listen][wavetable]")
+{
+    // Oscillator 1 on User, unfiltered; the live patch has a square table imported.
+    struct TableTarget final : PatchTarget
+    {
+        std::vector<float> values = defaults();
+        std::array<WavetableData, kNumOscillators> tables {};
+        std::vector<float> getValues() const override { return values; }
+        void setValues (const std::vector<ParamChange>&, bool) override {}
+        std::array<WavetableData, kNumOscillators> getUserWavetables() const override { return tables; }
+    };
+    TableTarget target;
+    const auto& choices = parameterList()[(size_t) idx ("osc1_wavetable")].choices;
+    target.values[(size_t) idx ("osc1_wavetable")] = (float) (choices.size() - 1);  // "User"
+    REQUIRE (choices.back() == "User");
+    target.values[(size_t) idx ("osc1_position")] = 0.0f;
+    target.values[(size_t) idx ("filter1_enable")] = 0.0f;
+
+    auto heardCentroid = [&]
+    {
+        AiSession session (std::make_unique<ScriptedProvider> (juce::Array<juce::var> { endTurn ("Keeping it.") }), target, nullptr,
+                           [] (std::function<void()> fn) { fn(); });
+        REQUIRE (session.setListener (std::make_unique<AnalysisListener>()));
+        session.listenSettings() = { true, 0, shortNote() };
+        const auto turn = runDirect (session, "how does it sound?");
+        REQUIRE (turn.ok());
+        REQUIRE (turn.listenRounds.size() == 1);
+        return (double) turn.listenRounds[0].hearing.measurements["centroid_hz"];
+    };
+
+    const double basicShapes = heardCentroid();  // no table: User plays Basic Shapes (a sine here)
+    std::vector<float> square (2048);
+    for (size_t i = 0; i < square.size(); ++i)
+        square[i] = i < square.size() / 2 ? 1.0f : -1.0f;
+    const auto imported = wavetable_import::fromSamples (square.data(), (int) square.size(), 2048, "Square");
+    REQUIRE (imported.ok);
+    target.tables[0] = imported.data;
+    const double userSquare = heardCentroid();
+    INFO ("centroid: basic shapes " << basicShapes << " Hz, user square " << userSquare << " Hz");
+    CHECK (userSquare > 2.0 * basicShapes);
+}

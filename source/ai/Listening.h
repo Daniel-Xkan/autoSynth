@@ -11,7 +11,10 @@
 // AI worker thread, never on the audio thread, and never touches the running synth.
 
 #include "ai/AiTypes.h"
+#include "dsp/UserWavetable.h"
+#include "params/ParamSpec.h"
 
+#include <array>
 #include <vector>
 
 namespace autosynth::ai
@@ -58,6 +61,11 @@ public:
     // Blocking; call from a background thread.
     virtual Hearing listen (const std::vector<float>& patch, const ListenNote& note, const juce::String& what,
                             CancellationToken& cancel) = 0;
+
+    // The user wavetables the patch plays (invalid entry = none). Parameter changes do not touch
+    // them, so they hold for every render of a turn. Not thread-safe against listen(): AiSession
+    // sets them from the live patch at the start of each turn, before the worker starts.
+    virtual void setUserWavetables (const std::array<WavetableData, kNumOscillators>& tables) = 0;
 
     // Reference clip (WAV/AIFF/FLAC). Not thread-safe against listen(): change it only while
     // no turn is running (AiSession enforces this).

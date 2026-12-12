@@ -65,7 +65,13 @@ double RenderSettings::lastNoteOff() const noexcept
     return t;
 }
 
-AudioClip renderValues (const std::vector<float>& values, const RenderSettings& settings)
+AudioClip renderValues (const std::vector<float>& values, const RenderSettings& settings, RenderInfo* info)
+{
+    return renderValues (values, UserWavetables {}, settings, info);
+}
+
+AudioClip renderValues (const std::vector<float>& values, const UserWavetables& wavetables,
+                        const RenderSettings& settings, RenderInfo* info)
 {
     const double sr = settings.sampleRate > 0.0 ? settings.sampleRate : 48000.0;
     const int block = std::max (16, settings.blockSize);
@@ -75,6 +81,13 @@ AudioClip renderValues (const std::vector<float>& values, const RenderSettings& 
     for (size_t i = 0; i < values.size(); ++i)
         engine->setParameter ((int) i, values[i]);
     engine->setTempo (settings.tempo);
+    // As the plugin's offline render (AutoSynthProcessor::setNonRealtime): highest oversampling.
+    engine->setNonRealtime (true);
+    // As AutoSynthProcessor::setUserWavetable: build the mip levels here, then hand the table
+    // to the engine, which takes it in at prepare().
+    for (int o = 0; o < kNumOscillators; ++o)
+        if (const auto& t = wavetables[(size_t) o]; t.isValid())
+            engine->setUserWavetable (o, UserWavetable::create (t));
     engine->prepare (sr, block);
 
     struct Event { int sample; bool on; int note; int velocity; };
@@ -117,12 +130,14 @@ AudioClip renderValues (const std::vector<float>& values, const RenderSettings& 
         std::copy (buf.getReadPointer (0), buf.getReadPointer (0) + n, clip.left.begin() + pos);
         std::copy (buf.getReadPointer (1), buf.getReadPointer (1) + n, clip.right.begin() + pos);
     }
+    if (info != nullptr)
+        info->oversamplingFactor = engine->getOversamplingFactor();
     return clip;
 }
 
-AudioClip renderPreset (const preset::Preset& preset, const RenderSettings& settings)
+AudioClip renderPreset (const preset::Preset& preset, const RenderSettings& settings, RenderInfo* info)
 {
-    return renderValues (preset.values, settings);
+    return renderValues (preset.values, preset.wavetables, settings, info);
 }
 
 bool renderPresetFile (const juce::File& presetFile, const RenderSettings& settings,

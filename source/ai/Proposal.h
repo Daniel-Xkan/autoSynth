@@ -10,7 +10,10 @@
 // next block.
 
 #include "ai/AiTypes.h"
+#include "dsp/UserWavetable.h"
 #include "params/ParamSpec.h"
+
+#include <array>
 
 #include <optional>
 #include <vector>
@@ -53,6 +56,9 @@ public:
     virtual ~PatchTarget() = default;
     virtual std::vector<float> getValues() const = 0;            // all parameters, plain
     virtual void setValues (const std::vector<ParamChange>& changes, bool useNew) = 0;
+    // Imported user wavetables per oscillator (invalid = none). The AI does not change them,
+    // but listening must hear them. Message thread.
+    virtual std::array<WavetableData, kNumOscillators> getUserWavetables() const { return {}; }
 };
 
 // Applies changes through the processor's parameters (host-notifying, smoothing-friendly).
@@ -62,6 +68,7 @@ public:
     explicit ProcessorPatchTarget (AutoSynthProcessor& p) : proc (p) {}
     std::vector<float> getValues() const override;
     void setValues (const std::vector<ParamChange>& changes, bool useNew) override;
+    std::array<WavetableData, kNumOscillators> getUserWavetables() const override;
 
 private:
     AutoSynthProcessor& proc;

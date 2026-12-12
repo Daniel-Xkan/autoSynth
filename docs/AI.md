@@ -187,7 +187,10 @@ implementation, `AnalysisListener` (`source/ai/listen/`, library `AutoSynthAiLis
 through the real engine offline with the analysis library's `renderValues`, then runs `analyse`
 and, with a reference, `compare`. It runs on the AI worker thread on the model's working copy:
 never on the audio thread, and the running synth is not touched. A render of the default 3 s test
-note takes tens of milliseconds.
+note takes tens of milliseconds. The render hears what the plugin's offline render would: the
+engine runs at 4x oversampling whatever the patch's `oversampling` parameter says, and oscillators
+set to User play the live patch's imported wavetables (`AiSession::sendPrompt` copies them from
+`PatchTarget::getUserWavetables` on the caller's thread; the mip levels are built on the worker).
 
 Attach it with `AiSession::setListener (std::make_unique<AnalysisListener>())`. That adds the
 `analyze_sound` tool and a short *Listening* section to the system prompt.

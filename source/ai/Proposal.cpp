@@ -52,6 +52,15 @@ std::vector<float> ProcessorPatchTarget::getValues() const
     return proc.getCurrentPreset().values;
 }
 
+std::array<WavetableData, kNumOscillators> ProcessorPatchTarget::getUserWavetables() const
+{
+    std::array<WavetableData, kNumOscillators> tables {};
+    for (int o = 0; o < kNumOscillators; ++o)
+        if (const auto* t = proc.getUserWavetable (o))
+            tables[(size_t) o] = *t;
+    return tables;
+}
+
 void ProcessorPatchTarget::setValues (const std::vector<ParamChange>& changes, bool useNew)
 {
     for (const auto& c : changes)
