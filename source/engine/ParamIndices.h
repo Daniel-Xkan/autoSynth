@@ -34,7 +34,7 @@ struct ParamIndices
     };
 
     int masterVolume, voiceMode, polyphony, glideTime, glideAlways, pitchBendRange, velocitySensitivity,
-        transpose, masterTune, pitchOffset;
+        transpose, masterTune, pitchOffset, oversampling;
     std::array<int, kNumMacros> macro {};
     std::array<Osc, kNumOscillators> osc {};
     int subEnable, subLevel, subWaveform, subOctave, subPan, subDestination;
@@ -45,7 +45,7 @@ struct ParamIndices
     std::array<Lfo, kNumLfos> lfo {};
     std::array<ModSlot, kNumModSlots> mod {};
 
-    int distEnable, distType, distDrive, distTone, distMix;
+    int distEnable, distType, distDrive, distTone, distMix, distMode;
     int compEnable, compThreshold, compRatio, compAttack, compRelease, compMakeup, compMix;
     int chorusEnable, chorusRate, chorusDepth, chorusDelay, chorusFeedback, chorusMix;
     int phaserEnable, phaserRate, phaserDepth, phaserCentre, phaserFeedback, phaserMix;
@@ -73,6 +73,7 @@ private:
         transpose = I ("transpose");
         masterTune = I ("master_tune");
         pitchOffset = I ("pitch_offset");
+        oversampling = I ("oversampling");
         for (int i = 0; i < kNumMacros; ++i)
             macro[(size_t) i] = I ("macro" + std::to_string (i + 1));
 
@@ -154,7 +155,7 @@ private:
         }
 
         distEnable = I ("dist_enable"); distType = I ("dist_type"); distDrive = I ("dist_drive");
-        distTone = I ("dist_tone"); distMix = I ("dist_mix");
+        distTone = I ("dist_tone"); distMix = I ("dist_mix"); distMode = I ("dist_mode");
         compEnable = I ("comp_enable"); compThreshold = I ("comp_threshold"); compRatio = I ("comp_ratio");
         compAttack = I ("comp_attack"); compRelease = I ("comp_release"); compMakeup = I ("comp_makeup"); compMix = I ("comp_mix");
         chorusEnable = I ("chorus_enable"); chorusRate = I ("chorus_rate"); chorusDepth = I ("chorus_depth");

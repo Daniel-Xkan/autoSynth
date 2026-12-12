@@ -42,6 +42,7 @@ target_sources(AutoSynth PRIVATE
     source/params/ParamSpec.cpp
     source/params/ParameterList.cpp
     source/dsp/Wavetable.cpp
+    source/dsp/UserWavetable.cpp
     source/engine/SynthEngine.cpp
     source/engine/Voice.cpp
     source/effects/EffectsChain.cpp

@@ -9,11 +9,17 @@ using namespace dsp;
 
 //==============================================================================
 // Per-voice stereo filter
-void Voice::VoiceFilter::prepare (float sr)
+void Voice::VoiceFilter::prepare (float maxSampleRate)
+{
+    sampleRate = maxSampleRate;
+    for (auto& c : comb)
+        c.prepare ((int) (maxSampleRate / 20.0f) + 8);
+    reset();
+}
+
+void Voice::VoiceFilter::setSampleRate (float sr)
 {
     sampleRate = sr;
-    for (auto& c : comb)
-        c.prepare ((int) (sr / 20.0f) + 8);
     reset();
 }
 
@@ -131,17 +137,44 @@ void Voice::VoiceFilter::process (float* L, float* R, int n, float mix)
 //==============================================================================
 void Voice::prepare (float sr, int numParams)
 {
-    sampleRate = sr;
+    baseRate = sr;
     bank = &WavetableBank::get();
     vals.assign ((size_t) numParams, 0.0f);
     modOffset.assign ((size_t) numParams, 0.0f);
     touched.clear();
     touched.reserve ((size_t) kNumModSlots);
-    for (auto& e : envs)
-        e.setSampleRate (sr);
     for (auto& f : filters)
-        f.prepare (sr);
+        f.prepare (sr * (float) dsp::kMaxOversampling);
+    factor = 0;
+    setOversampling (1);
     reset();
+}
+
+void Voice::setOversampling (int newFactor) noexcept
+{
+    newFactor = std::clamp (newFactor, 1, dsp::kMaxOversampling);
+    if (newFactor == factor)
+        return;
+    factor = newFactor;
+    sampleRate = baseRate * (float) factor;
+    for (auto& e : envs)
+        e.setSampleRate (sampleRate);
+    for (auto& f : filters)
+        f.setSampleRate (sampleRate);
+    dist.setSampleRate (sampleRate, factor);
+    dist.reset();
+
+    // Noise: keep the same level and colour in the audible band at any voice rate.
+    // White noise spreads its power over the whole oversampled band, so scale it up;
+    // the pink filter's poles move so its corner frequencies stay put (DC gain kept).
+    noiseGain = std::sqrt ((float) factor);
+    const float poles[3] = { 0.99765f, 0.96300f, 0.57000f };
+    const float inputs[3] = { 0.0990460f, 0.2965164f, 1.0526913f };
+    for (int k = 0; k < 3; ++k)
+    {
+        pinkPole[k] = std::pow (poles[k], 1.0f / (float) factor);
+        pinkIn[k] = inputs[k] * (1.0f - pinkPole[k]) / (1.0f - poles[k]);
+    }
 }
 
 void Voice::reset()
@@ -158,6 +191,10 @@ void Voice::reset()
         o.lastLevel = 0.0f;
     subLastLevel = noiseLastLevel = 0.0f;
     lastAmp = 0.0f;
+    lastMasterRatio = 1.0f;
+    distActive = false;
+    dist.reset();
+    lfoFollowsFree.fill (false);
     std::fill (std::begin (pink), std::end (pink), 0.0f);
 }
 
@@ -197,6 +234,8 @@ void Voice::start (int newNote, float vel, float glideFrom, float glideTime, uin
 
     for (int k = 0; k < kNumLfos; ++k)
         lfos[(size_t) k].reset (vals[(size_t) P.lfo[(size_t) k].phase], seed * 31u + (uint32_t) k);
+    lfoFollowsFree.fill (false);
+    lastMasterRatio = 1.0f;
 
     for (int i = 0; i < kNumOscillators; ++i)
     {
@@ -250,14 +289,15 @@ void Voice::updateSources (const VoiceContext& ctx, int n)
     {
         const auto& l = P.lfo[(size_t) k];
         const int shape = (int) vals[(size_t) l.shape];
-        float value;
-        if (vals[(size_t) l.mode] < 0.5f)
-            value = ctx.freeLfoValue[k];
-        else
-        {
-            const float rate = vals[(size_t) l.sync] > 0.5f ? ctx.lfoCyclesPerSecondSynced[k] : vals[(size_t) l.rate];
-            value = lfos[(size_t) k].advance (shape, rate * (float) n / sampleRate);
-        }
+        auto& lfo = lfos[(size_t) k];
+        const bool freeMode = vals[(size_t) l.mode] < 0.5f;
+        if (freeMode && ! lfoFollowsFree[(size_t) k] && ctx.freeLfosBefore != nullptr)
+            lfo = ctx.freeLfosBefore[k];  // pick up the shared phase (and random sequence)
+        lfoFollowsFree[(size_t) k] = freeMode;
+        // Free mode advances this voice's copy of the shared LFO with the same arithmetic as the
+        // engine, so it stays in lock-step until this voice's rate is modulated (per-voice rate).
+        const float rate = vals[(size_t) l.sync] > 0.5f ? ctx.lfoCyclesPerSecondSynced[k] : vals[(size_t) l.rate];
+        float value = lfo.advance (shape, rate * ctx.controlSeconds);
         const float fade = vals[(size_t) l.fade];
         if (fade > 0.0f)
             value *= std::min (1.0f, secondsSinceStart / fade);
@@ -274,7 +314,8 @@ void Voice::updateSources (const VoiceContext& ctx, int n)
     for (int k = 0; k < kNumMacros; ++k)
         sources[(size_t) (kSrcMacro1 + k)] = ctx.plain[P.macro[(size_t) k]];
 
-    secondsSinceStart += (float) n / sampleRate;
+    secondsSinceStart += ctx.controlSeconds;
+    (void) n;
 }
 
 void Voice::applyModulation (const VoiceContext& ctx)
@@ -311,7 +352,7 @@ void Voice::routeTo (int destination, float*& l, float*& r, float* busL[3], floa
     r = busR[bus];
 }
 
-void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, float pitch)
+void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, float pitch, const VoiceContext& ctx)
 {
     const auto& o = P.osc[(size_t) index];
     auto& state = osc[(size_t) index];
@@ -322,7 +363,10 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
     }
 
     const float level = vals[(size_t) o.level];
-    const int table = std::clamp ((int) vals[(size_t) o.wavetable], 0, bank->numTables() - 1);
+    const int tableChoice = (int) vals[(size_t) o.wavetable];
+    TableView table = bank->view (std::clamp (tableChoice, 0, bank->numTables() - 1));
+    if (tableChoice >= bank->numTables())  // "User": the imported table, or Basic Shapes if there is none
+        table = ctx.userTables[(size_t) index].valid() ? ctx.userTables[(size_t) index] : bank->view (0);
     const float position = clamp01 (vals[(size_t) o.position]);
     const int warpMode = (int) vals[(size_t) o.warpMode];
     const float warp = clamp01 (vals[(size_t) o.warpAmount]);
@@ -383,27 +427,27 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
             float s;
             switch (warpMode)
             {
-                case 1: p = p - warp * 0.9f * std::sin (kTwoPi * p) / kTwoPi; s = bank->read (table, mip, position, p); break;
-                case 2: p = std::min (p * syncMul, 0.99999f); s = bank->read (table, mip, position, p); break;
-                case 3: p *= syncMul; p -= std::floor (p); s = bank->read (table, mip, position, p); break;
+                case 1: p = p - warp * 0.9f * std::sin (kTwoPi * p) / kTwoPi; s = table.read (mip, position, p); break;
+                case 2: p = std::min (p * syncMul, 0.99999f); s = table.read (mip, position, p); break;
+                case 3: p *= syncMul; p -= std::floor (p); s = table.read (mip, position, p); break;
                 case 4:
                 {
                     const float m = p < 0.5f ? 2.0f * p : 2.0f * (1.0f - p);
-                    const float a = bank->read (table, mip, position, p);
-                    const float b = bank->read (table, mip, position, std::min (m, 0.99999f));
+                    const float a = table.read (mip, position, p);
+                    const float b = table.read (mip, position, std::min (m, 0.99999f));
                     s = a + warp * (b - a);
                     break;
                 }
                 case 5:
-                    s = bank->read (table, mip, position, p);
+                    s = table.read (mip, position, p);
                     s = std::round (s * quantSteps) / quantSteps;
                     break;
                 case 6:
                     p += warp * 0.25f * std::sin (kTwoPi * 2.0f * p);
                     p -= std::floor (p);
-                    s = bank->read (table, mip, position, p);
+                    s = table.read (mip, position, p);
                     break;
-                default: s = bank->read (table, mip, position, p); break;
+                default: s = table.read (mip, position, p); break;
             }
             sL += s * gl[u];
             sR += s * gr[u];
@@ -499,12 +543,13 @@ void Voice::renderNoise (float* busL[3], float* busR[3], int n)
         float s = rng.bipolar();
         if (isPink)
         {
-            // Paul Kellet's economy pink-noise filter.
-            pink[0] = 0.99765f * pink[0] + s * 0.0990460f;
-            pink[1] = 0.96300f * pink[1] + s * 0.2965164f;
-            pink[2] = 0.57000f * pink[2] + s * 1.0526913f;
+            // Paul Kellet's economy pink-noise filter (poles adjusted for the voice rate).
+            pink[0] = pinkPole[0] * pink[0] + s * pinkIn[0];
+            pink[1] = pinkPole[1] * pink[1] + s * pinkIn[1];
+            pink[2] = pinkPole[2] * pink[2] + s * pinkIn[2];
             s = (pink[0] + pink[1] + pink[2] + s * 0.1848f) * 0.25f;
         }
+        s *= noiseGain;
         const float g = noiseLastLevel + (level - noiseLastLevel) * (float) (i + 1) / (float) n;
         outL[i] += s * g * gl;
         outR[i] += s * g * gr;
@@ -545,12 +590,12 @@ void Voice::render (float* outL, float* outR, int n, const VoiceContext& ctx)
     const float pitch = currentNote + vals[(size_t) P.transpose] + ctx.pitchBend * vals[(size_t) P.pitchBendRange]
                       + vals[(size_t) P.masterTune] * 0.01f + vals[(size_t) P.pitchOffset];
 
-    float bufL[3][kControlBlock] = {}, bufR[3][kControlBlock] = {};
+    float bufL[3][kMaxVoiceBlock] = {}, bufR[3][kMaxVoiceBlock] = {};
     float* busL[3] = { bufL[0], bufL[1], bufL[2] };
     float* busR[3] = { bufR[0], bufR[1], bufR[2] };
 
     for (int i = 0; i < kNumOscillators; ++i)
-        renderOscillator (i, busL, busR, n, pitch);
+        renderOscillator (i, busL, busR, n, pitch, ctx);
     renderSub (busL, busR, n, pitch);
     renderNoise (busL, busR, n);
 
@@ -580,13 +625,47 @@ void Voice::render (float* outL, float* outR, int n, const VoiceContext& ctx)
     // Amplitude
     const float sens = clamp01 (vals[(size_t) P.velocitySensitivity]);
     const float velGain = 1.0f - sens + sens * velocity * velocity;
+    float amp = 0.0f;
     for (int i = 0; i < n; ++i)
     {
-        const float amp = envs[0].next (es[0]) * velGain;
+        amp = envs[0].next (es[0]) * velGain;
         for (int k = 1; k < kNumEnvelopes; ++k)
             envs[(size_t) k].next (es[k]);
-        outL[i] += (bufL[0][i] + bufL[1][i] + bufL[2][i]) * amp;
-        outR[i] += (bufR[0][i] + bufR[1][i] + bufR[2][i]) * amp;
+        bufL[0][i] = (bufL[0][i] + bufL[1][i] + bufL[2][i]) * amp;
+        bufR[0][i] = (bufR[0][i] + bufR[1][i] + bufR[2][i]) * amp;
+    }
+    lastAmp = amp;
+
+    // Per-voice distortion (Distortion Mode = Per Voice): this note's own modulated settings.
+    if (ctx.perVoiceDistortion && ctx.distortionFade > 0.0f)
+    {
+        if (! distActive)
+            dist.reset();
+        distActive = true;
+        dist.process (bufL[0], bufR[0], n, (int) vals[(size_t) P.distType], vals[(size_t) P.distDrive],
+                      vals[(size_t) P.distTone], ctx.distortionFade * clamp01 (vals[(size_t) P.distMix]));
+    }
+    else
+        distActive = false;
+
+    // Per-note modulation of the master volume is applied per voice, as a gain relative to the
+    // unmodulated master volume (the engine applies that one to the sum, after the effects).
+    const float masterRatio = dbToGain (vals[(size_t) P.masterVolume] - ctx.plain[P.masterVolume]);
+    if (masterRatio != 1.0f || lastMasterRatio != 1.0f)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const float g = lastMasterRatio + (masterRatio - lastMasterRatio) * (float) (i + 1) / (float) n;
+            bufL[0][i] *= g;
+            bufR[0][i] *= g;
+        }
+        lastMasterRatio = masterRatio;
+    }
+
+    for (int i = 0; i < n; ++i)
+    {
+        outL[i] += bufL[0][i];
+        outR[i] += bufR[0][i];
     }
 
     if (! envs[0].isActive())
