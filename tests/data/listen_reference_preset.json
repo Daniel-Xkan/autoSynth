@@ -1,0 +1,10 @@
+{
+  "format": "autosynth-preset",
+  "version": 1,
+  "name": "Listen Reference",
+  "parameters": {
+    "osc1_position": 0.66,
+    "filter1_cutoff": 600.0,
+    "env1_attack": 0.15
+  }
+}

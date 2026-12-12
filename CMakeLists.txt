@@ -101,6 +101,7 @@ set_target_properties(AutoSynthParamExport PROPERTIES OUTPUT_NAME autosynth_para
 # AI harness: prompt -> model -> proposal -> preset JSON + rendered WAV (docs/AI.md).
 add_executable(AutoSynthAI tools/ai_harness.cpp)
 autosynth_link_shared_code(AutoSynthAI)
+target_link_libraries(AutoSynthAI PRIVATE AutoSynthAiListen)
 set_target_properties(AutoSynthAI PROPERTIES OUTPUT_NAME autosynth_ai)
 
 add_custom_target(export_params
@@ -115,3 +116,14 @@ endif()
 
 # Sound analysis library and autosynth_analyze tool (analysis/).
 add_subdirectory(analysis)
+
+# The AI's ears: SoundListener backed by the analysis library (analyze_sound tool, listen-and-
+# refine loop, reference clips). Separate from the AutoSynth shared code because the analysis
+# library itself links that code; the AI core only sees the SoundListener interface.
+add_library(AutoSynthAiListen STATIC source/ai/listen/AnalysisListener.cpp)
+target_link_libraries(AutoSynthAiListen
+    PUBLIC
+        AutoSynthAnalysis
+    PRIVATE
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
