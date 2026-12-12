@@ -244,11 +244,17 @@ float AutoSynthProcessor::getParameterValue (const juce::String& id) const
 
 void AutoSynthProcessor::setParameterValue (const juce::String& id, float plainValue)
 {
-    const int index = findParamIndex (id.toStdString());
-    if (index < 0)
+    setParameterValueByIndex (findParamIndex (id.toStdString()), plainValue);
+}
+
+void AutoSynthProcessor::setParameterValueByIndex (int index, float plainValue)
+{
+    if (index < 0 || index >= (int) params.size())
         return;
     auto* param = params[(size_t) index];
+    param->beginChangeGesture();
     param->setValueNotifyingHost (param->convertTo0to1 (plainValue));
+    param->endChangeGesture();
 }
 
 void AutoSynthProcessor::getStateInformation (juce::MemoryBlock& destData)

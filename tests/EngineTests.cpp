@@ -2,6 +2,8 @@
 #include "dsp/Wavetable.h"
 #include "plugin/PluginProcessor.h"
 
+#include "AllocTracking.h"
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
@@ -14,11 +16,12 @@ using namespace autosynth;
 //==============================================================================
 // Allocation tracking: counts operator new calls while `trackAllocations` is set,
 // so we can check the audio callback never allocates.
-namespace
+namespace alloc_tracking
 {
 std::atomic<bool> trackAllocations { false };
 std::atomic<int> allocationCount { 0 };
-} // namespace
+} // namespace alloc_tracking
+using namespace alloc_tracking;
 
 void* operator new (std::size_t size)
 {

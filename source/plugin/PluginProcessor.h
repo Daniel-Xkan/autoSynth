@@ -64,6 +64,9 @@ public:
     // Plain value of a parameter by id (message thread / tests).
     float getParameterValue (const juce::String& id) const;
     void setParameterValue (const juce::String& id, float plainValue);
+    // Same by index into parameterList() (the AI proposal path). Writes the parameter's atomic;
+    // the audio thread picks it up at the next block and smooths continuous values.
+    void setParameterValueByIndex (int index, float plainValue);
 
     // MIDI from the on-screen keyboard / test-note button (message thread -> audio thread, lock-free).
     void pushUiMidi (const juce::MidiMessage& m) noexcept;
