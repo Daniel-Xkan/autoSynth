@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wavetable editor</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1440px; height: 840px; box-sizing: border-box; background: {{t.paper}}; color: {{t.ink}}; font-family: Barlow, sans-serif; font-variant-numeric: tabular-nums; border: 1px solid {{t.ink}}; display: flex; flex-direction: column; overflow: hidden">
+
+<header style="height: 52px; flex: none; display: flex; align-items: stretch; border-bottom: 1px solid {{t.ink}}">
+<button style="width: 120px; border: 0; border-right: 1px solid {{t.rule}}; background: transparent; color: {{t.ink}}; font: 14px Barlow, sans-serif; display: flex; align-items: center; gap: 8px; padding: 0 18px; cursor: pointer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>OSC 1</button>
+<div style="display: flex; flex-direction: column; justify-content: center; padding: 0 20px; border-right: 1px solid {{t.rule}}; width: 300px">
+<label for="wtname" style="font-size: 11px; color: {{t.muted}}">Wavetable, saved inside the preset</label>
+<input id="wtname" value="Saw Stack, edited" style="border: 0; outline: none; background: transparent; color: {{t.ink}}; font: 500 15px Barlow, sans-serif; padding: 0">
+</div>
+<div style="display: flex; align-items: center; padding: 0 16px; border-right: 1px solid {{t.rule}}">
+<div style="display: flex; border: 1px solid {{t.ink}}">
+<sc-for list="{{modes}}" as="m" hint-placeholder-count="3">
+<button onClick="{{m.pick}}" style="height: 30px; padding: 0 16px; border: 0; border-right: 1px solid {{t.ink}}; background: {{m.bg}}; color: {{m.fg}}; font: 13px Barlow, sans-serif; cursor: pointer">{{m.n}}</button>
+</sc-for>
+</div>
+</div>
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 16px; border-right: 1px solid {{t.rule}}">
+<button aria-label="Undo" style="width: 32px; height: 30px; border: 1px solid {{t.rule}}; border-radius: 2px; background: transparent; color: {{t.ink}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9 14L4 9l5-5"></path><path d="M4 9h10a6 6 0 010 12h-3"></path></svg></button>
+<button aria-label="Redo" style="width: 32px; height: 30px; border: 1px solid {{t.rule}}; border-radius: 2px; background: transparent; color: {{t.ink}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M15 14l5-5-5-5"></path><path d="M20 9H10a6 6 0 000 12h3"></path></svg></button>
+</div>
+<div style="flex: 1"></div>
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 16px; border-left: 1px solid {{t.rule}}">
+<button onClick="{{toggleDark}}" style="height: 30px; padding: 0 12px; border: 1px solid {{t.rule}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 12px Barlow, sans-serif">{{themeLabel}}</button>
+<button style="height: 30px; padding: 0 12px; border: 1px solid {{t.rule}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 13px Barlow, sans-serif">Export .wav</button>
+<button style="height: 30px; padding: 0 14px; border: 1px solid {{t.ink}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 13px Barlow, sans-serif">Cancel</button>
+<button style="height: 30px; padding: 0 20px; border: 0; border-radius: 2px; background: {{t.ink}}; color: {{t.paper}}; font: 600 13px Barlow, sans-serif">Done</button>
+</div>
+</header>
+
+<div style="flex: 1; min-height: 0; display: flex">
+<main style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+
+<!-- Draw mode -->
+<sc-if value="{{isDraw}}" hint-placeholder-val="{{ true }}">
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+<div style="height: 48px; flex: none; display: flex; align-items: center; gap: 18px; padding: 0 20px; border-bottom: 1px solid {{t.rule}}">
+<div style="display: flex; border: 1px solid {{t.ink}}">
+<sc-for list="{{tools}}" as="o" hint-placeholder-count="3">
+<button onClick="{{o.pick}}" style="height: 28px; padding: 0 12px; border: 0; border-right: 1px solid {{t.ink}}; background: {{o.bg}}; color: {{o.fg}}; font: 13px Barlow, sans-serif; cursor: pointer">{{o.n}}</button>
+</sc-for>
+</div>
+<span style="font-size: 13px; color: {{t.muted}}">Snap</span>
+<span style="font-size: 13px; border-bottom: 1px solid {{t.ink}}">Across: 16</span>
+<span style="font-size: 13px; border-bottom: 1px solid {{t.ink}}">Up/down: 8</span>
+<span style="display: flex; align-items: center; gap: 6px; font-size: 13px"><span style="width: 10px; height: 10px; border: 1px solid {{t.ink}}; background: {{t.ink}}"></span>Show previous frame</span>
+<span style="margin-left: auto; font-size: 13px; color: {{t.muted}}">Start from</span>
+<div style="display: flex; border: 1px solid {{t.rule}}">
+<sc-for list="{{shapes}}" as="s" hint-placeholder-count="6">
+<button aria-label="{{s.n}}" title="{{s.n}}" style="width: 34px; height: 28px; border: 0; border-right: 1px solid {{t.rule}}; background: transparent; color: {{t.ink}}"><svg width="20" height="12" viewBox="0 0 20 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="{{s.d}}"></path></svg></button>
+</sc-for>
+</div>
+</div>
+<div style="flex: 1; min-height: 0; padding: 16px 20px 8px; display: flex; flex-direction: column">
+<svg width="100%" height="100%" viewBox="0 0 900 380" preserveAspectRatio="none" role="img" aria-label="Waveform of frame 12, being drawn" style="flex: 1; min-height: 0">
+<sc-for list="{{vgrid}}" as="g" hint-placeholder-count="17">
+<path d="{{g.d}}" stroke="{{g.c}}" stroke-width="1"></path>
+</sc-for>
+<path d="M0 190H900" stroke="{{t.rule}}" stroke-width="1"></path>
+<path d="{{ghost}}" fill="none" stroke="{{t.dim}}" stroke-width="1.2" stroke-dasharray="4 3"></path>
+<path d="{{wave}}" fill="none" stroke="{{t.ink}}" stroke-width="2"></path>
+<sc-for list="{{nodes}}" as="n" hint-placeholder-count="6">
+<rect x="{{n.x}}" y="{{n.y}}" width="9" height="9" fill="{{t.paper}}" stroke="{{t.ink}}" stroke-width="1.2"></rect>
+</sc-for>
+<path d="M640 120L700 60" stroke="{{t.blue}}" stroke-width="1"></path>
+<circle cx="700" cy="60" r="4" fill="{{t.blue}}"></circle>
+</svg>
+<div style="display: flex; justify-content: space-between; font-size: 11px; color: {{t.muted}}; padding-top: 4px"><span>0</span><span>Curve tool: drag a square to move a point, drag the blue handle to bend the segment. Hold Shift to ignore snap.</span><span>2048 samples</span></div>
+</div>
+</div>
+</sc-if>
+
+<!-- Harmonics mode -->
+<sc-if value="{{isHarm}}" hint-placeholder-val="{{ false }}">
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+<div style="height: 48px; flex: none; display: flex; align-items: center; gap: 18px; padding: 0 20px; border-bottom: 1px solid {{t.rule}}">
+<span style="font-size: 13px">Partials 1 to 64 of frame 12</span>
+<span style="font-size: 13px; color: {{t.muted}}">Drag across bars to paint levels. Alt-drag sets phase.</span>
+<div style="margin-left: auto; display: flex; gap: 8px">
+<button style="height: 28px; padding: 0 12px; border: 1px solid {{t.rule}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 13px Barlow, sans-serif">Odd only</button>
+<button style="height: 28px; padding: 0 12px; border: 1px solid {{t.rule}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 13px Barlow, sans-serif">Clear above 32</button>
+<button style="height: 28px; padding: 0 12px; border: 1px solid {{t.rule}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 13px Barlow, sans-serif">Reset phases</button>
+</div>
+</div>
+<div style="flex: 1; min-height: 0; padding: 14px 20px 8px; display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; font-size: 11px; color: {{t.muted}}"><span>Level</span><span>partial 5: 0.20 (−14 dB)</span></div>
+<svg width="100%" height="230" viewBox="0 0 900 230" preserveAspectRatio="none" role="img" aria-label="Partial levels">
+<path d="M0 229.5H900" stroke="{{t.rule}}" stroke-width="1"></path>
+<sc-for list="{{bars}}" as="b" hint-placeholder-count="64">
+<rect x="{{b.x}}" y="{{b.y}}" width="10" height="{{b.h}}" fill="{{b.c}}"></rect>
+</sc-for>
+</svg>
+<div style="display: flex; justify-content: space-between; font-size: 11px; color: {{t.muted}}; padding-top: 6px"><span>Phase</span><span>−180° to +180°</span></div>
+<svg width="100%" height="90" viewBox="0 0 900 90" preserveAspectRatio="none" role="img" aria-label="Partial phases">
+<path d="M0 45H900" stroke="{{t.rule}}" stroke-width="1"></path>
+<sc-for list="{{phases}}" as="b" hint-placeholder-count="64">
+<rect x="{{b.x}}" y="{{b.y}}" width="10" height="{{b.h}}" fill="{{t.muted}}"></rect>
+</sc-for>
+</svg>
+<div style="display: flex; justify-content: space-between; font-size: 11px; color: {{t.muted}}"><span>1</span><span>8</span><span>16</span><span>24</span><span>32</span><span>40</span><span>48</span><span>56</span><span>64</span></div>
+</div>
+</div>
+</sc-if>
+
+<!-- Audio import mode -->
+<sc-if value="{{isAudio}}" hint-placeholder-val="{{ false }}">
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+<div style="height: 48px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 20px; border-bottom: 1px solid {{t.rule}}">
+<button style="height: 28px; padding: 0 12px; border: 1px solid {{t.ink}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 13px Barlow, sans-serif">Choose file</button>
+<span style="font-size: 14px; font-weight: 500">choir_ah_C3.wav</span>
+<span style="font-size: 13px; color: {{t.muted}}">2.40 s, 48 kHz, mono. Or drop any audio file here.</span>
+</div>
+<div style="flex: 1; min-height: 0; padding: 16px 20px 8px; display: flex; flex-direction: column; gap: 14px">
+<svg width="100%" height="190" viewBox="0 0 900 190" preserveAspectRatio="none" role="img" aria-label="Audio waveform with slice lines">
+<rect x="0" y="0" width="90" height="190" fill="{{t.fill}}"></rect>
+<rect x="810" y="0" width="90" height="190" fill="{{t.fill}}"></rect>
+<path d="{{audio}}" fill="none" stroke="{{t.ink}}" stroke-width="1"></path>
+<sc-for list="{{slices}}" as="s" hint-placeholder-count="16">
+<path d="{{s.d}}" stroke="{{t.blue}}" stroke-width="1"></path>
+</sc-for>
+<path d="M90 0V190M810 0V190" stroke="{{t.ink}}" stroke-width="2"></path>
+</svg>
+<div style="display: flex; justify-content: space-between; font-size: 11px; color: {{t.muted}}"><span>Start 0.24 s (drag)</span><span>Blue lines: frame boundaries</span><span>End 2.16 s (drag)</span></div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid {{t.rule}}">
+<div style="padding: 14px 16px 0 0; display: flex; flex-direction: column; gap: 8px">
+<span style="font-size: 12px; font-weight: 600; letter-spacing: 0.08em">SLICING</span>
+<span style="display: flex; align-items: center; gap: 8px; font-size: 14px"><span style="width: 10px; height: 10px; border: 1px solid {{t.ink}}; border-radius: 6px; background: {{t.ink}}"></span>Pitch-detected: 130.8 Hz (C3)</span>
+<span style="display: flex; align-items: center; gap: 8px; font-size: 14px; color: {{t.muted}}"><span style="width: 10px; height: 10px; border: 1px solid {{t.ink}}; border-radius: 6px"></span>Fixed size: 2048 samples</span>
+</div>
+<div style="padding: 14px 16px 0; border-left: 1px solid {{t.rule}}; display: flex; flex-direction: column; gap: 8px">
+<span style="font-size: 12px; font-weight: 600; letter-spacing: 0.08em">FRAMES</span>
+<span style="font-size: 14px">64 frames, evenly spaced</span>
+<span style="font-size: 13px; color: {{t.muted}}">Each slice is resampled to 2048 samples.</span>
+</div>
+<div style="padding: 14px 0 0 16px; border-left: 1px solid {{t.rule}}; display: flex; flex-direction: column; gap: 8px">
+<span style="font-size: 12px; font-weight: 600; letter-spacing: 0.08em">CLEAN UP</span>
+<span style="display: flex; align-items: center; gap: 8px; font-size: 14px"><span style="width: 10px; height: 10px; border: 1px solid {{t.ink}}; background: {{t.ink}}"></span>Normalize each frame</span>
+<span style="display: flex; align-items: center; gap: 8px; font-size: 14px"><span style="width: 10px; height: 10px; border: 1px solid {{t.ink}}; background: {{t.ink}}"></span>Remove DC, fix loop seam</span>
+</div>
+</div>
+<div style="display: flex; gap: 8px; justify-content: flex-end">
+<button style="height: 32px; padding: 0 16px; border: 0; border-radius: 2px; background: {{t.ink}}; color: {{t.paper}}; font: 600 13px Barlow, sans-serif">Replace table with 64 frames</button>
+</div>
+</div>
+</div>
+</sc-if>
+
+<!-- Shaping tools -->
+<div style="flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-top: 1px solid {{t.rule}}">
+<span style="font-size: 12px; font-weight: 600; letter-spacing: 0.08em; width: 70px">SHAPE</span>
+<sc-for list="{{ops}}" as="o" hint-placeholder-count="7">
+<button style="height: 30px; padding: 0 12px; border: 1px solid {{t.rule}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 13px Barlow, sans-serif">{{o}}</button>
+</sc-for>
+<span style="margin-left: auto; font-size: 13px; color: {{t.muted}}">Applies to: <span style="color: {{t.ink}}; border-bottom: 1px solid {{t.ink}}">selected frames (12 to 20)</span></span>
+</div>
+
+<!-- Frame strip -->
+<div style="flex: none; border-top: 1px solid {{t.ink}}; padding: 10px 20px 12px; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; align-items: center; gap: 8px">
+<span style="font-size: 12px; font-weight: 600; letter-spacing: 0.08em; width: 70px">FRAMES</span>
+<span style="font-size: 13px; color: {{t.muted}}">64 frames. Click to edit, Shift-click to select a range.</span>
+<div style="margin-left: auto; display: flex; gap: 8px">
+<sc-for list="{{frameOps}}" as="o" hint-placeholder-count="5">
+<button style="height: 28px; padding: 0 12px; border: 1px solid {{t.rule}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 13px Barlow, sans-serif">{{o}}</button>
+</sc-for>
+</div>
+</div>
+<div style="display: flex; gap: 2px">
+<sc-for list="{{strip}}" as="f" hint-placeholder-count="32">
+<div style="flex: 1; min-width: 0; height: 40px; border: 1px solid {{f.bd}}; background: {{f.bg}}; display: flex; flex-direction: column">
+<svg width="100%" height="28" viewBox="0 0 30 28" preserveAspectRatio="none" aria-hidden="true"><path d="{{f.d}}" fill="none" stroke="{{f.c}}" stroke-width="{{f.w}}"></path></svg>
+<span style="font-size: 9px; text-align: center; color: {{f.lc}}">{{f.n}}</span>
+</div>
+</sc-for>
+</div>
+</div>
+</main>
+
+<!-- Right column: table overview -->
+<aside style="width: 340px; flex: none; border-left: 1px solid {{t.ink}}; display: flex; flex-direction: column">
+<div style="padding: 14px 18px 10px; display: flex; align-items: baseline">
+<span style="font-size: 12px; font-weight: 600; letter-spacing: 0.08em">TABLE</span>
+<span style="margin-left: auto; font-size: 13px; color: {{t.muted}}">Frame 12 of 64</span>
+</div>
+<svg width="340" height="230" viewBox="0 0 340 230" role="img" aria-label="3D view of all frames, frame 12 drawn heavy">
+<sc-for list="{{stack}}" as="f" hint-placeholder-count="16">
+<path d="{{f.d}}" fill="none" stroke="{{f.c}}" stroke-width="{{f.w}}"></path>
+</sc-for>
+</svg>
+<div style="padding: 6px 18px 14px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid {{t.rule}}">
+<div style="display: flex; justify-content: space-between; font-size: 12px; color: {{t.muted}}"><span>Morph position</span><span style="color: {{t.ink}}">0.17</span></div>
+<div style="height: 1px; background: {{t.rule}}; position: relative"><div style="position: absolute; left: 0; top: -1px; width: 17%; height: 3px; background: {{t.ink}}"></div><div style="position: absolute; left: 17%; top: -7px; width: 1px; height: 15px; background: {{t.ink}}"></div></div>
+<span style="font-size: 12px; color: {{t.muted}}">Same as the Position knob on OSC 1. Drag here or in the 3D view.</span>
+</div>
+<div style="padding: 12px 18px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid {{t.rule}}">
+<span style="font-size: 12px; color: {{t.muted}}">Between frames</span>
+<div style="display: flex; border: 1px solid {{t.ink}}">
+<span style="flex: 1; text-align: center; font-size: 13px; padding: 5px 0; border-right: 1px solid {{t.ink}}">Step</span>
+<span style="flex: 1; text-align: center; font-size: 13px; padding: 5px 0; border-right: 1px solid {{t.ink}}; background: {{t.ink}}; color: {{t.paper}}">Crossfade</span>
+<span style="flex: 1; text-align: center; font-size: 13px; padding: 5px 0">Spectral</span>
+</div>
+</div>
+<div style="padding: 12px 18px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid {{t.rule}}">
+<button style="height: 32px; padding: 0 14px; border: 1px solid {{t.ink}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 13px Barlow, sans-serif">Hold to play C3</button>
+<span style="font-size: 12px; color: {{t.muted}}">Edits are heard while you play</span>
+</div>
+<div style="padding: 12px 18px; display: flex; flex-direction: column; gap: 6px; flex: 1">
+<label for="wtdesc" style="font-size: 12px; color: {{t.muted}}">Description, read by Claude</label>
+<textarea id="wtdesc" rows="3" style="resize: none; border: 1px solid {{t.rule}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 14px/1.4 Barlow, sans-serif; padding: 8px">Bright stacked saw that thins to a hollow square as position rises.</textarea>
+<button style="align-self: flex-start; height: 28px; padding: 0 12px; border: 1px solid {{t.rule}}; border-radius: 2px; background: transparent; color: {{t.ink}}; font: 13px Barlow, sans-serif">Describe with Claude</button>
+</div>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"mode":{"editor":"enum","options":["draw","harmonics","audio"],"default":"draw"},"$preview":{"width":1440,"height":840}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { mode: null, tool: 'Curve', dark: null }; }
+  renderVals() {
+    const dark = this.state.dark ?? (this.props.dark ?? false);
+    const mode = this.state.mode ?? (this.props.mode ?? 'draw');
+    const T = dark
+      ? { paper: '#161615', ink: '#E9E6DF', text2: '#D2CFC8', muted: '#A3A099', faint: '#807D76', dim: '#4A4844', rule: '#3B3A37', grid: '#2B2A27', fill: '#26251F', red: '#F2643F', blue: '#86A6FF' }
+      : { paper: '#F2F0EB', ink: '#141414', text2: '#2B2A27', muted: '#5E5C57', faint: '#8A8780', dim: '#BDB9B1', rule: '#C9C6BF', grid: '#DEDBD4', fill: '#E3E0D9', red: '#C8371B', blue: '#2449A6' };
+    const shape = (x, m) => { // m: 0 saw .. 1 square, x 0..1
+      const saw = 1 - 2 * x, sq = x < 0.5 ? 0.85 : -0.85;
+      return saw * (1 - m) + sq * m;
+    };
+    const path = (fn, n, x0, w, y0, a) => { let d = ''; for (let i = 0; i <= n; i++) { const x = i / n; d += (i ? 'L' : 'M') + (x0 + x * w).toFixed(1) + ' ' + (y0 - fn(x) * a).toFixed(1); } return d; };
+    const soft = (x, m) => { const s = Math.sin(x * 2 * Math.PI); return shape(x, m) * 0.85 + s * 0.15; };
+    // draw canvas
+    const vgrid = [];
+    for (let i = 0; i <= 16; i++) vgrid.push({ d: 'M' + (i * 900 / 16) + ' 0V380', c: i % 4 === 0 ? T.rule : T.grid });
+    for (let j = 1; j < 8; j++) if (j !== 4) vgrid.push({ d: 'M0 ' + (j * 380 / 8) + 'H900', c: T.grid });
+    const drawn = (x) => { if (x < 0.06) return x / 0.06 * 0.9; if (x < 0.5) return 0.9 - (x - 0.06) / 0.44 * 1.3 + 0.12 * Math.sin(x * 30); if (x < 0.56) return -0.4 - (x - 0.5) / 0.06 * 0.5; return -0.9 + (x - 0.56) / 0.44 * 0.9; };
+    const wave = path(drawn, 180, 0, 900, 190, 170);
+    const ghost = path((x) => soft(x, 0.15), 120, 0, 900, 190, 170);
+    const nodes = [0, 0.06, 0.5, 0.56, 0.75, 1].map((x) => ({ x: (x * 900 - 4.5).toFixed(1), y: (190 - drawn(Math.min(x, 0.999)) * 170 - 4.5).toFixed(1) }));
+    // harmonics
+    const bars = [], phases = [];
+    for (let i = 0; i < 64; i++) {
+      const n = i + 1; let lv = 1 / n; if (n === 5) lv = 0.2; if (n > 40) lv *= 0.4;
+      const h = Math.max(1, lv * 220);
+      bars.push({ x: (i * 900 / 64 + 2).toFixed(1), y: (230 - h).toFixed(1), h: h.toFixed(1), c: n === 5 ? T.blue : T.ink });
+      const ph = n % 2 ? 0 : (n % 4 === 0 ? 0.5 : -0.5) * (n < 20 ? 1 : 0.2);
+      const ph2 = n === 3 ? 0.7 : ph;
+      phases.push({ x: (i * 900 / 64 + 2).toFixed(1), y: (ph2 >= 0 ? 45 - ph2 * 42 : 45).toFixed(1), h: Math.max(1, Math.abs(ph2) * 42).toFixed(1) });
+    }
+    // audio
+    let audio = '';
+    for (let i = 0; i <= 900; i += 2) { const env = Math.min(1, i / 60) * (1 - Math.max(0, (i - 700) / 200)); const v = env * (0.75 * Math.sin(i * 0.9) * Math.sin(i * 0.05 + 1) + 0.2 * Math.sin(i * 2.3)); audio += (i ? 'L' : 'M') + i + ' ' + (95 - v * 80).toFixed(1); }
+    const slices = []; for (let i = 1; i < 16; i++) slices.push({ d: 'M' + (90 + i * 720 / 16).toFixed(1) + ' 0V190' });
+    // 3D stack
+    const stack = [];
+    for (let f = 15; f >= 0; f--) {
+      const m = f / 15, sel = f === 3;
+      stack.push({ d: path((x) => soft(x, m), 40, 20 + f * 9, 190, 170 - f * 8, 34), c: sel ? T.ink : T.dim, w: sel ? 2 : 0.8 });
+    }
+    // strip of 32 shown (every 2nd of 64)
+    const strip = [];
+    for (let i = 0; i < 32; i++) {
+      const fr = i * 2, m = fr / 63, sel = fr >= 12 && fr <= 20, cur = fr === 12;
+      strip.push({ n: fr + 1, d: path((x) => soft(x, m), 20, 2, 26, 14, 11), bd: cur ? T.ink : (sel ? T.blue : T.rule), bg: cur ? T.fill : 'transparent', c: T.ink, w: cur ? 1.6 : 1, lc: cur ? T.ink : T.muted });
+    }
+    const set = (o) => () => this.setState(o);
+    const seg = (n, on, pick) => ({ n, pick, bg: on ? T.ink : 'transparent', fg: on ? T.paper : T.ink });
+    return {
+      t: T, themeLabel: dark ? 'Light' : 'Dark', toggleDark: set({ dark: !dark }),
+      isDraw: mode === 'draw', isHarm: mode === 'harmonics', isAudio: mode === 'audio',
+      modes: [seg('Draw', mode === 'draw', set({ mode: 'draw' })), seg('Harmonics', mode === 'harmonics', set({ mode: 'harmonics' })), seg('From audio', mode === 'audio', set({ mode: 'audio' }))],
+      tools: ['Freehand', 'Line', 'Curve'].map((n) => seg(n, this.state.tool === n, set({ tool: n }))),
+      shapes: [
+        { n: 'Sine', d: 'M1 6C4 -2 7 -2 10 6S16 14 19 6' }, { n: 'Triangle', d: 'M1 6L5.5 1L14.5 11L19 6' },
+        { n: 'Saw', d: 'M1 11L19 1V11' }, { n: 'Square', d: 'M1 11V1H10V11H19V1' },
+        { n: 'Pulse', d: 'M1 11V1H5V11H19' }, { n: 'Noise', d: 'M1 6L3 2L5 9L7 4L9 10L11 3L13 8L15 2L17 9L19 6' }
+      ],
+      vgrid, wave, ghost, nodes, bars, phases, audio, slices, stack, strip,
+      ops: ['Normalize', 'Remove DC', 'Mirror', 'Invert', 'Reverse', 'Smooth', 'Crossfade'],
+      frameOps: ['Add', 'Duplicate', 'Remove', 'Interpolate selection', 'Clear']
+    };
+  }
+}
+</script>
+</body>
+</html>

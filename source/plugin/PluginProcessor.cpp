@@ -186,8 +186,10 @@ void AutoSynthProcessor::applyPreset (const preset::Preset& p)
         const auto& t = p.wavetables[(size_t) o];
         if (! t.isValid())
             clearUserWavetable (o);
-        else if (const auto* current = getUserWavetable (o); current == nullptr || ! (*current == t))
+        else if (const auto* current = getUserWavetable (o); current == nullptr || ! current->sameSound (t))
             setUserWavetable (o, t);  // unchanged tables are not rebuilt
+        else if (! (*current == t))
+            setUserWavetableInfo (o, t.name, t.description);
     }
 }
 
@@ -222,6 +224,20 @@ bool AutoSynthProcessor::setUserWavetable (int oscillator, WavetableData data)
         return false;
     engine.setUserWavetable (oscillator, std::move (table));
     return true;
+}
+
+bool AutoSynthProcessor::updateUserWavetable (int oscillator, WavetableData data, const std::vector<int>& changedFrames)
+{
+    auto table = UserWavetable::createIncremental (std::move (data), engine.getUserWavetable (oscillator), changedFrames);
+    if (table == nullptr)
+        return false;
+    engine.setUserWavetable (oscillator, std::move (table));
+    return true;
+}
+
+void AutoSynthProcessor::setUserWavetableInfo (int oscillator, const juce::String& name, const juce::String& description)
+{
+    engine.setUserWavetableInfo (oscillator, name, description);
 }
 
 void AutoSynthProcessor::clearUserWavetable (int oscillator)
