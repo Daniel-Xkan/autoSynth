@@ -47,7 +47,9 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
     void update();
     // The voice settings pop-over (voice mode, polyphony, priority, glide); also used by the snapshot tool.
-    void openVoiceSettings();
+    juce::CallOutBox* openVoiceSettings();
+    std::unique_ptr<juce::Component> makeVoiceSettings();  // its content (the snapshot tool draws it in place)
+    juce::Rectangle<int> voiceSettingsAnchor() const { return voiceArea(); }
 
     std::function<void()> onSave;
 

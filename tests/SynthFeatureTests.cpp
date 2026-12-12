@@ -79,6 +79,16 @@ struct Eng
     }
     void cc (int number, int value) { pending.addEvent (juce::MidiMessage::controllerEvent (1, number, value), 0); }
 
+    // Renders without keeping the output (allocation-free, for the real-time test).
+    void run (int samples)
+    {
+        for (int pos = 0; pos < samples; pos += kBlock)
+        {
+            e.process (buffer, pending);
+            pending.clear();
+        }
+    }
+
     // Renders `samples` samples; returns the left channel (right into *right).
     std::vector<float> render (int samples, std::vector<float>* right = nullptr)
     {
@@ -395,6 +405,7 @@ TEST_CASE ("unison stack styles put the voices at musical intervals", "[unison]"
         Eng e;
         e.set ("osc1_unison_voices", (float) voices);
         e.set ("osc1_unison_detune", 0.0f);
+        e.set ("osc1_unison_spread", 0.0f);  // all centred: the left channel hears every voice
         e.set ("osc1_unison_blend", 0.5f);
         e.setChoice ("osc1_unison_stack", stack);
         e.set ("env1_sustain", 1.0f);
@@ -435,6 +446,7 @@ TEST_CASE ("unison detune power and frame spread", "[unison]")
         Eng e;
         e.set ("osc1_unison_voices", 2.0f);
         e.set ("osc1_unison_detune", 0.0f);
+        e.set ("osc1_unison_spread", 0.0f);
         e.set ("osc1_unison_frame_spread", spread);
         e.set ("osc1_position", 0.0f);
         e.set ("env1_sustain", 1.0f);
@@ -1040,11 +1052,12 @@ TEST_CASE ("the new features do not allocate on the audio thread", "[engine][rea
     e.cc (74, 90);
     e.render (4800);  // warm up
 
+    e.noteOff (55, 80);  // queued before tracking: adding MIDI events allocates in the test, not the engine
+    e.noteOn (67);
+    e.pending.ensureSize (4096);
     allocationCount = 0;
     trackAllocations = true;
-    e.noteOff (55, 80);
-    e.noteOn (67);
-    e.render (4096);
+    e.run (4096);
     trackAllocations = false;
     CHECK (allocationCount.load() == 0);
 }

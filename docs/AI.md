@@ -169,7 +169,7 @@ prompt ─▶ AiSession (worker thread) ─▶ AiAgent loop ─▶ LlmProvider (
 |------|--------------|
 | `get_patch` | Non-default values (choices as text) and active modulation slots; optional group filter |
 | `set_parameters` | Batch `{id: value}`; clamps to range, rounds stepped values, rejects unknown ids/options; reports each |
-| `add_modulation` / `remove_modulation` | Mod matrix by source/destination (finds a free slot, updates an existing route) |
+| `add_modulation` / `remove_modulation` | Mod matrix by source/destination (finds a free slot among 64, updates an existing route); optional `scaled_by`, `curve` and `bipolar` |
 | `load_wavetable` | Oscillator wavetable (+ optional position), turns the oscillator on |
 | `load_preset` | Replaces the patch with a factory preset from `presets/` (offered only when presets are found) |
 | `analyze_sound` | Renders a test note of the `proposed` (default) or `current` patch and returns the measurements; with a reference clip, also the gaps to close. Offered only when a listener is attached |

@@ -68,6 +68,7 @@ level graph on its own thread with a separate processor instance.
   single cycle or multi-frame). It calls `AutoSynthProcessor::loadUserWavetableFile` on the message
   thread (decoding and mip-mapping never run on the audio thread); the oscillator switches to
   "User", the menu shows the table's name and the wavetable view draws its frames.
+- **Voices and glide** (mode, polyphony, voice priority, glide time, slope, per-octave, always): click Voices or Glide in the header for a pop-over.
 - **Oversampling**: header menu. **Distortion mode**: Distortion panel.
 
 ## Reference audio and listening (phase 4)

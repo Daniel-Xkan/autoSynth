@@ -250,15 +250,6 @@ void LookAndFeel::drawCornerResizer (juce::Graphics& g, int w, int h, bool, bool
         g.drawLine ((float) w - 4.0f * (float) i - 2.0f, (float) h - 2.0f, (float) w - 2.0f, (float) h - 4.0f * (float) i - 2.0f, 1.0f);
 }
 
-void LookAndFeel::drawCallOutBoxBackground (juce::CallOutBox& box, juce::Graphics& g, const juce::Path&, juce::Image&)
-{
-    const auto r = box.getLocalBounds().toFloat();
-    g.setColour (current->paper);
-    g.fillRect (r);
-    g.setColour (current->ink);
-    g.drawRect (r, 1.0f);
-}
-
 //==============================================================================
 float textWidth (const juce::Font& font, const juce::String& text)
 {

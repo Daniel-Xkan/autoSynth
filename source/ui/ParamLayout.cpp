@@ -192,6 +192,10 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
         L.lfos.push_back (std::move (s));
     }
 
+    // Labels that would not fit under a knob.
+    static const std::map<std::string, const char*> shortLabels { { "eq_low_resonance", "Low Reso" }, { "eq_high_resonance", "High Reso" },
+                                                                  { "dist_filter_cutoff", "Filter Freq" }, { "dist_filter_resonance", "Filter Reso" },
+                                                                  { "dist_filter_type", "Filter Type" } };
     // Effects: every parameter with the prefix gets a slot (new effect parameters appear automatically).
     const std::pair<const char*, const char*> fx[] = { { "Distortion", "dist_" }, { "Chorus", "chorus_" }, { "Phaser", "phaser_" },
                                                        { "Delay", "delay_" },     { "Reverb", "reverb_" }, { "EQ", "eq_" },
@@ -211,7 +215,7 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
             if ((int) i == timeP && divP >= 0 && syncP >= 0)
                 add (s.slots, find, specs, id, {}, specs[(size_t) divP].id, specs[(size_t) syncP].id);
             else
-                add (s.slots, find, specs, id, {});
+                add (s.slots, find, specs, id, shortLabels.count (id.toStdString()) ? juce::String (shortLabels.at (id.toStdString())) : juce::String());
         }
         if (s.enableParam >= 0 || ! s.slots.empty())
             L.effects.push_back (std::move (s));

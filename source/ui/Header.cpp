@@ -43,6 +43,9 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        g.fillAll (ctx.theme().paper);
+        g.setColour (ctx.theme().ink);
+        g.drawRect (getLocalBounds(), 1);
         drawSectionLabel (g, ctx.theme(), "VOICES AND GLIDE", juce::Rectangle<float> ((float) kPad, (float) kPad, 200.0f, 14.0f));
     }
 
@@ -398,13 +401,19 @@ juce::Rectangle<int> Header::voiceArea() const
     return statsArea.withTrimmedLeft (statGap).withWidth (statWidths[0] + statGap + statWidths[1]);
 }
 
-void Header::openVoiceSettings()
+std::unique_ptr<juce::Component> Header::makeVoiceSettings()
+{
+    return std::make_unique<VoiceSettings> (ctx);
+}
+
+juce::CallOutBox* Header::openVoiceSettings()
 {
     auto* top = getTopLevelComponent();
     if (top == nullptr)
-        return;
-    auto& box = juce::CallOutBox::launchAsynchronously (std::make_unique<VoiceSettings> (ctx), top->getLocalArea (this, voiceArea()), top);
+        return nullptr;
+    auto& box = juce::CallOutBox::launchAsynchronously (makeVoiceSettings(), top->getLocalArea (this, voiceArea()), top);
     box.setArrowSize (0.0f);
+    return &box;
 }
 
 void Header::mouseUp (const juce::MouseEvent& e)
