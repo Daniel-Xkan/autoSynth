@@ -61,7 +61,10 @@ UiPrefs UiPrefs::load (const juce::File& file)
     UiPrefs p;
     const auto v = juce::JSON::parse (file.loadFileAsString());
     if (v.isObject())
+    {
         p.dark = (bool) v.getProperty ("dark", false);
+        p.author = v.getProperty ("author", "").toString();
+    }
     return p;
 }
 
@@ -69,6 +72,8 @@ bool UiPrefs::save (const juce::File& file) const
 {
     auto* o = new juce::DynamicObject();
     o->setProperty ("dark", dark);
+    if (author.isNotEmpty())
+        o->setProperty ("author", author);
     file.getParentDirectory().createDirectory();
     return file.replaceWithText (juce::JSON::toString (juce::var (o)));
 }

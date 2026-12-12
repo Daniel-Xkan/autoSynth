@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dsp/Distortion.h"
+#include "dsp/MultiFilter.h"
 #include "dsp/DspUtils.h"
 #include "dsp/Oversampling.h"
 #include "dsp/Wavetable.h"
@@ -136,27 +137,7 @@ private:
         float centre, left, right;
     };
 
-    class VoiceFilter
-    {
-    public:
-        void prepare (float maxSampleRate);
-        void setSampleRate (float sr);
-        void reset();
-        // Sets channel `ch` (0 left, 1 right, -1 both).
-        void update (int ch, int type, float cutoff, float resonance, float driveDb, float vowel);
-        void process (float* L, float* R, int n, float mixL, float mixR);
-
-    private:
-        float sampleRate = 44100.0f;
-        int type = 0;
-        std::array<float, 2> drive { 1.0f, 1.0f }, k1 { 1.4f, 1.4f }, k2 { 0.77f, 0.77f }, combDelay { 100.0f, 100.0f },
-            combFeedback {}, formantK { 0.1f, 0.1f };
-        std::array<bool, 2> useDrive {};
-        std::array<dsp::Svf, 2> s1, s2;
-        std::array<std::array<dsp::Svf, 2>, 3> formant;
-        std::array<dsp::DelayLine, 2> comb;
-        template <typename Fn> void forEach (float* L, float* R, int n, const float* mix, Fn&& fn);
-    };
+    using VoiceFilter = dsp::StereoMultiFilter;
 
     void updateSources (const VoiceContext& ctx, int n);
     void applyModulation (const VoiceContext& ctx);

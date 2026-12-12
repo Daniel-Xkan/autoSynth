@@ -1,10 +1,14 @@
 #include "ui/MainPage.h"
 
+#include "dsp/MultiFilter.h"
 #include "dsp/Wavetable.h"
 #include "plugin/PluginProcessor.h"
 #include "ui/Fonts.h"
 #include "ui/Format.h"
 #include "ui/LookAndFeel.h"
+#include "ui/OutputScope.h"
+
+#include <complex>
 
 namespace autosynth::ui
 {
@@ -170,11 +174,38 @@ public:
         cutoff = find (prefix + "cutoff");
         reso = find (prefix + "resonance");
         enable = find (prefix + "enable");
+        blend = find (prefix + "blend");
+        spread = find (prefix + "spread");
         setInterceptsMouseClicks (false, false);
     }
 
-    static float magnitudeDb (int type, float f, float fc, float q)
+    // Analog prototype of the filter's magnitude in dB (display only).
+    static float magnitudeDb (int type, float f, float fc, float q, float blendAmount = 0.0f, float spreadOct = 1.0f)
     {
+        if (type >= dsp::kFilterBlend12)
+        {
+            using C = std::complex<float>;
+            auto section = [&] (float centre, float qq, float wl, float wb, float wh)
+            {
+                const C s (0.0f, f / centre);
+                const C den = s * s + s / qq + 1.0f;
+                return (wl + wb * s / qq + wh * s * s) / den;
+            };
+            float m = 1.0f;
+            if (type == dsp::kFilterNotchSpread)
+            {
+                const float k = std::exp2 (juce::jlimit (0.0f, 4.0f, spreadOct));
+                m = std::abs (section (fc / k, q, 1.0f, 0.0f, 1.0f) * section (fc * k, q, 1.0f, 0.0f, 1.0f));
+            }
+            else
+            {
+                float wl, wb, wh;
+                dsp::blendWeights (blendAmount, wl, wb, wh);
+                const C h = section (fc, q, wl, wb, wh);
+                m = std::abs (type == dsp::kFilterBlend24 ? h * h : h);
+            }
+            return 20.0f * std::log10 (juce::jmax (m, 1.0e-4f));
+        }
         const float w = f / fc;
         auto lp2 = [&] { return 1.0f / std::sqrt (juce::square (1.0f - w * w) + juce::square (w / q)); };
         auto hp2 = [&] { return (w * w) / std::sqrt (juce::square (1.0f - w * w) + juce::square (w / q)); };
@@ -219,7 +250,7 @@ public:
         {
             const float x = (float) i / 120.0f;
             const float f = 20.0f * std::pow (1000.0f, x);
-            const float db = magnitudeDb (ty, f, fc, q);
+            const float db = magnitudeDb (ty, f, fc, q, blend >= 0 ? ctx.view.shown (blend) : 0.0f, spread >= 0 ? ctx.view.shown (spread) : 1.0f);
             const float y = juce::jlimit (1.0f, 55.0f, 22.0f - db * 0.9f);
             if (i == 0)
                 p.startNewSubPath (x * 300.0f * sx, y * sy);
@@ -227,14 +258,14 @@ public:
                 p.lineTo (x * 300.0f * sx, y * sy);
         }
         const bool pend = (type >= 0 && ctx.view.hasPending (type)) || (cutoff >= 0 && ctx.view.hasPending (cutoff))
-                          || (reso >= 0 && ctx.view.hasPending (reso));
+                          || (reso >= 0 && ctx.view.hasPending (reso)) || ctx.view.hasPending (blend) || ctx.view.hasPending (spread);
         g.setColour (pend ? t.red : t.ink);
         g.strokePath (p, juce::PathStrokeType (1.5f));
     }
 
 private:
     UiContext& ctx;
-    int type = -1, cutoff = -1, reso = -1, enable = -1;
+    int type = -1, cutoff = -1, reso = -1, enable = -1, blend = -1, spread = -1;
 };
 
 //==============================================================================
@@ -332,7 +363,7 @@ public:
         r = layoutHeader (r);
         curve.setBounds (r.removeFromTop (juce::jmax (52, r.getHeight() - kGap - Knob::cellHeight)));
         r.removeFromTop (kGap);
-        layoutGrid (r, 5, 0);
+        layoutGrid (r, 6, 0);
     }
 
     void refresh()
@@ -576,14 +607,50 @@ public:
 class MainPage::FxPanel final : public juce::Component
 {
 public:
-    FxPanel (UiContext& c, MainPage& o, const MainLayout& l) : ctx (c), owner (o), effects (l.effects)
+    FxPanel (UiContext& c, MainPage& o, const MainLayout& l) : ctx (c), owner (o), effects (l.effects), scope (c)
     {
         for (size_t i = 0; i < effects.size(); ++i)
             addAndMakeVisible (tabs.add (new Tab (*this, (int) i)));
+        addChildComponent (scope);
         moreCount = 0;
         for (const auto& g : fallbackGroups (l))
             moreCount += (int) g.slots.size();
+        chainOrder = currentOrder();
         select (0);
+    }
+
+    // Effect indices in chain order (as the fxorder_* parameters set it; ties keep the list order).
+    std::vector<int> currentOrder() const
+    {
+        std::vector<int> order;
+        for (size_t i = 0; i < effects.size(); ++i)
+            order.push_back ((int) i);
+        std::stable_sort (order.begin(), order.end(), [this] (int a, int b)
+                          { return std::lround (positionOf (a)) < std::lround (positionOf (b)); });
+        return order;
+    }
+
+    float positionOf (int effect) const
+    {
+        const int p = effects[(size_t) effect].orderParam;
+        return p >= 0 ? ctx.view.value (p) : (float) effect + 1.0f;
+    }
+
+    // Moves `effect` to chain position `slot` (0-based) as one change of every position parameter.
+    void moveEffect (int effect, int slot)
+    {
+        auto order = currentOrder();
+        order.erase (std::find (order.begin(), order.end(), effect));
+        order.insert (order.begin() + juce::jlimit (0, (int) order.size(), slot), effect);
+        Changes changes;
+        for (size_t k = 0; k < order.size(); ++k)
+            if (const int p = effects[(size_t) order[k]].orderParam; p >= 0 && std::lround (ctx.view.value (p)) != (long) k + 1)
+                changes.push_back ({ p, (float) k + 1.0f });
+        if (! changes.empty())
+            ctx.applyChanges (changes);
+        chainOrder = currentOrder();
+        resized();
+        repaint();
     }
 
     void select (int i)
@@ -605,18 +672,27 @@ public:
         labelArea = row.removeFromLeft (52);
         int x = row.getX();
         const auto font = fonts::barlow (13.0f);
-        for (auto* t : tabs)
+        for (int e : chainOrder)
         {
-            const int w = (int) std::ceil (textWidth (font, effects[(size_t) t->index].title)) + 12 + 7 + 7 + 12 + 1;
+            auto* t = tabs[e];
+            const int w = (int) std::ceil (textWidth (font, effects[(size_t) e].title)) + 12 + 7 + 7 + 12 + 1;
             t->setBounds (x, row.getY(), w, row.getHeight());
             x += w;
         }
         tabsArea = { row.getX(), row.getY(), x - row.getX(), row.getHeight() };
-        linkArea = row.withTrimmedLeft (x - row.getX() + 16);
 
+        // Bottom row: legend on the left, scope toggle and links on the right.
+        bottomArea = r.removeFromBottom (18);
+        r.removeFromBottom (8);
         r.removeFromTop (12);
-        auto knobs = r.removeFromTop (Knob::cellHeight);
-        legendArea = knobs.removeFromRight (210);
+        const bool scopeOn = ctx.proc.isScopeEnabled();
+        scope.setVisible (scopeOn);
+        if (scopeOn)
+        {
+            scope.setBounds (r.removeFromRight (360));
+            r.removeFromRight (24);
+        }
+        auto knobs = r;
         nameArea = knobs.removeFromLeft (70);
         // One row while it fits, then further rows below (an effect with many settings, e.g. the EQ).
         const int perRow = juce::jmax (1, knobs.getWidth() / 64);
@@ -636,7 +712,7 @@ public:
     {
         const auto font = fonts::barlow (13.0f);
         const float w = textWidth (font, modLinkText());
-        return { (float) linkArea.getRight() - w, (float) linkArea.getY(), w, (float) linkArea.getHeight() };
+        return { (float) bottomArea.getRight() - w, (float) bottomArea.getY(), w, (float) bottomArea.getHeight() };
     }
 
     juce::Rectangle<float> moreLinkBounds() const
@@ -644,9 +720,16 @@ public:
         if (moreCount == 0)
             return {};
         const auto font = fonts::barlow (13.0f);
-        const auto text = moreText();
-        const float w = textWidth (font, text);
-        return { modLinkBounds().getX() - 24.0f - w, (float) linkArea.getY(), w, (float) linkArea.getHeight() };
+        const float w = textWidth (font, moreText());
+        return { modLinkBounds().getX() - 24.0f - w, (float) bottomArea.getY(), w, (float) bottomArea.getHeight() };
+    }
+
+    // "Scope" toggle: a square on-mark and its label, left of the links.
+    juce::Rectangle<float> scopeToggleBounds() const
+    {
+        const float w = 7.0f + 7.0f + textWidth (fonts::barlow (13.0f), "Scope");
+        const float right = moreCount > 0 ? moreLinkBounds().getX() : modLinkBounds().getX();
+        return { right - 24.0f - w, (float) bottomArea.getY(), w, (float) bottomArea.getHeight() };
     }
 
     juce::String moreText() const { return "More controls, " + juce::String (moreCount); }
@@ -670,23 +753,44 @@ public:
         if (moreCount > 0)
             underline (moreLinkBounds(), moreText(), t.ink);
 
+        // Scope toggle.
+        {
+            const auto b = scopeToggleBounds();
+            const auto sq = juce::Rectangle<float> (b.getX(), b.getCentreY() - 3.5f, 7.0f, 7.0f);
+            const bool on = ctx.proc.isScopeEnabled();
+            g.setColour (on ? t.ink : juce::Colours::transparentBlack);
+            g.fillRect (sq);
+            g.setColour (t.ink);
+            g.drawRect (sq, 1.0f);
+            g.setColour (on ? t.ink : t.muted);
+            g.drawText ("Scope", b.withTrimmedLeft (14.0f), juce::Justification::centredLeft, false);
+        }
+
         if (! effects.empty())
         {
             g.setColour (t.muted);
             g.drawText (effects[(size_t) selected].title, nameArea.withHeight (40), juce::Justification::centredLeft, false);
         }
 
+        // Drop marker while a tab is dragged.
+        if (dropX >= 0)
+        {
+            g.setColour (t.ink);
+            g.fillRect (dropX - 1, tabsArea.getY() - 3, 2, tabsArea.getHeight() + 6);
+        }
+
         // Legend: red = proposal not applied, blue = modulation.
         g.setFont (fonts::barlow (12.0f));
-        auto lr = legendArea.withTrimmedLeft (legendArea.getWidth() - 210).toFloat();
-        float y = lr.getCentreY() - 15.0f;
+        float lx = (float) bottomArea.getX();
+        const float ly = (float) bottomArea.getCentreY();
         for (auto [c, text] : { std::pair { t.red, "AI proposal, not applied" }, std::pair { t.blue, "Modulation" } })
         {
             g.setColour (c);
-            g.fillRect (lr.getX(), y + 7.0f, 18.0f, 2.0f);
+            g.fillRect (lx, ly - 1.0f, 18.0f, 2.0f);
             g.setColour (t.muted);
-            g.drawText (text, juce::Rectangle<float> (lr.getX() + 26.0f, y, 180.0f, 16.0f), juce::Justification::centredLeft, false);
-            y += 22.0f;
+            const float w = textWidth (fonts::barlow (12.0f), text);
+            g.drawText (text, juce::Rectangle<float> (lx + 26.0f, ly - 8.0f, w + 4.0f, 16.0f), juce::Justification::centredLeft, false);
+            lx += 26.0f + w + 24.0f;
         }
     }
 
@@ -696,21 +800,52 @@ public:
             ctx.openModMatrix();
         else if (moreLinkBounds().contains (e.position) && ctx.openMore)
             ctx.openMore();
+        else if (scopeToggleBounds().expanded (4.0f).contains (e.position))
+        {
+            ctx.proc.setScopeEnabled (! ctx.proc.isScopeEnabled());
+            resized();
+            repaint();
+        }
     }
 
     void mouseMove (const juce::MouseEvent& e) override
     {
-        const bool link = modLinkBounds().contains (e.position) || moreLinkBounds().contains (e.position);
+        const bool link = modLinkBounds().contains (e.position) || moreLinkBounds().contains (e.position)
+                          || scopeToggleBounds().expanded (4.0f).contains (e.position);
         setMouseCursor (link ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
     }
 
     void refresh()
     {
+        if (auto order = currentOrder(); order != chainOrder)
+        {
+            chainOrder = order;
+            resized();
+        }
+        if (scope.isVisible() != ctx.proc.isScopeEnabled())
+            resized();
         for (auto* c : cells)
             c->update();
         for (auto* tb : tabs)
             tb->refresh();
         repaint();
+    }
+
+    // Chain slot a tab dropped at x (FX panel coordinates) lands in, and the marker position.
+    int slotForX (int x, int& markerX) const
+    {
+        int slot = 0;
+        markerX = tabsArea.getX();
+        for (size_t k = 0; k < chainOrder.size(); ++k)
+        {
+            const auto b = tabs[chainOrder[k]]->getBounds();
+            if (x > b.getCentreX())
+            {
+                slot = (int) k + 1;
+                markerX = b.getRight();
+            }
+        }
+        return slot;
     }
 
     struct Tab final : public juce::Component
@@ -742,7 +877,7 @@ public:
             const auto& sec = owner.effects[(size_t) index];
             const bool sel = owner.selected == index;
             const bool on = sec.enableParam < 0 || owner.ctx.view.value (sec.enableParam) > 0.5f;
-            if (sel)
+            if (sel || dragging)
                 g.fillAll (t.fill);
             g.setColour (on || sel ? t.ink : t.muted);
             g.setFont (fonts::barlow (13.0f));
@@ -750,10 +885,40 @@ public:
             g.setColour (t.rule);
             g.fillRect (getWidth() - 1, 0, 1, getHeight());
         }
-        void mouseUp (const juce::MouseEvent&) override { owner.owner.selectEffect (index); }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            // Drag sideways to reorder the chain.
+            if (! dragging && std::abs (e.getDistanceFromDragStartX()) < 6)
+                return;
+            dragging = true;
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+            const auto pos = e.getEventRelativeTo (&owner).getPosition();
+            owner.slotForX (pos.x, owner.dropX);
+            owner.repaint();
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (dragging)
+            {
+                dragging = false;
+                owner.dropX = -1;
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+                int marker = 0;
+                int slot = owner.slotForX (e.getEventRelativeTo (&owner).getPosition().x, marker);
+                const auto& order = owner.chainOrder;
+                const int from = (int) (std::find (order.begin(), order.end(), index) - order.begin());
+                if (slot > from)
+                    --slot;  // the tab leaves its own place first
+                owner.moveEffect (index, slot);
+                owner.owner.selectEffect (index);
+                return;
+            }
+            owner.owner.selectEffect (index);
+        }
 
         FxPanel& owner;
         int index;
+        bool dragging = false;
         std::unique_ptr<OnSquare> square;
     };
 
@@ -762,8 +927,10 @@ public:
     std::vector<Section> effects;
     juce::OwnedArray<Tab> tabs;
     juce::OwnedArray<SlotCell> cells;
-    int selected = 0, moreCount = 0;
-    juce::Rectangle<int> labelArea, tabsArea, linkArea, nameArea, legendArea;
+    OutputScope scope;
+    std::vector<int> chainOrder;
+    int selected = 0, moreCount = 0, dropX = -1;
+    juce::Rectangle<int> labelArea, tabsArea, nameArea, bottomArea;
 };
 
 //==============================================================================

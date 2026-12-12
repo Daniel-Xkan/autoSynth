@@ -13,7 +13,7 @@ constexpr float kPerformanceSmoothingSeconds = 0.01f;
 
 bool isGlobalGroup (const ParamSpec& p)
 {
-    static const char* groups[] = { "Distortion", "Compressor", "Chorus", "Phaser", "EQ", "Delay", "Reverb" };
+    static const char* groups[] = { "Distortion", "Compressor", "Chorus", "Flanger", "Phaser", "Filter FX", "EQ", "Delay", "Reverb", "Effect Order" };
     for (auto* g : groups)
         if (p.group == g)
             return true;
@@ -567,6 +567,7 @@ void SynthEngine::renderChunk (float* L, float* R, int n) noexcept
 
     // Voices (and the distortion) run at the oversampled rate.
     const int nOs = n * factor;
+    effects.updateOrder (plain.data(), ctx.perVoiceDistortion);
     ctx.distortionFade = effects.advanceDistortionFade (plain[(size_t) P.distEnable] > 0.5f, n);
     std::fill (osL.begin(), osL.begin() + nOs, 0.0f);
     std::fill (osR.begin(), osR.begin() + nOs, 0.0f);
@@ -593,7 +594,7 @@ void SynthEngine::renderChunk (float* L, float* R, int n) noexcept
         }
     }
 
-    if (! ctx.perVoiceDistortion)
+    if (! ctx.perVoiceDistortion && effects.distortionBeforeChain())
         effects.distortion (osL.data(), osR.data(), nOs, factor, globalVals.data(), ctx.distortionFade);
     decimator.process (osL.data(), osR.data(), L, R, n, factor);
 

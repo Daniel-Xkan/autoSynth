@@ -133,17 +133,19 @@ TEST_CASE ("every parameter has a control on the main page, header, mod matrix o
     CHECK (layout.filters.size() == (size_t) kNumFilters);
     CHECK (layout.envelopes.size() == (size_t) kNumEnvelopes);
     CHECK (layout.lfos.size() == (size_t) kNumLfos);
-    CHECK (layout.effects.size() == 7);
+    CHECK (layout.effects.size() == (size_t) kNumEffects);  // in choices::effects() order; the strip shows chain order
     CHECK (layout.oscillators[0].slots.size() == 10);  // Position, Warp, Level, Pan, Semi; Unison, Detune, Spread, Stack, Frames
     CHECK (layout.oscillators[0].slots[0].label == "Position");
     CHECK (layout.subNoise.slots.size() == 3);
-    CHECK (layout.filters[0].slots.size() == 5);
+    CHECK (layout.filters[0].slots.size() == 6);  // Cutoff, Reso, Blend (Spread for Notch Spread), Drive, Key, Mix
     CHECK (layout.modMatrix.size() == (size_t) kNumModSlots * 6);  // source, destination, amount, scaled by, curve, bipolar
     CHECK (layout.envelopes[0].slots.size() == 10);  // ADSR + Velocity; Delay, Hold, A/D/R curves
     CHECK (layout.lfos[0].slots.size() == 8);        // Rate, Shape, Sync, Phase, Fade; Trigger, Delay, Smooth
     CHECK (layout.voiceSettings.size() == 7);        // header pop-over
     CHECK (layout.effects[0].title == "Distortion");
-    CHECK (layout.effects[4].title == "Reverb");
+    CHECK (layout.effects[3].title == "Flanger");
+    CHECK (layout.effects[5].title == "Filter FX");
+    CHECK (layout.effects[8].title == "Reverb");
 }
 
 TEST_CASE ("parameters added by other tracks still get controls", "[ui][layout]")

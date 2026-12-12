@@ -239,7 +239,9 @@ std::vector<ParamSpec> buildBaseList()
         L.push_back (makeChoice (f + "type", fn + "Type", g, choices::filterTypes(), i == 1 ? 1 : 2,
                                  "Filter shape. Low-pass removes highs (darker), High-pass removes lows (thinner), Band-pass keeps a band "
                                  "around the cutoff, Notch removes a band, Comb adds metallic resonances at the cutoff pitch "
-                                 "(+ and - polarities), Formant imposes vowel-like resonances. 12/24 = gentle/steep slope (dB per octave)."));
+                                 "(+ and - polarities), Formant imposes vowel-like resonances, Blend morphs continuously from low-pass through "
+                                 "band-pass to high-pass (Blend knob), Notch Spread cuts two notches spaced around the cutoff (Spread knob). "
+                                 "12/24 = gentle/steep slope (dB per octave)."));
         L.push_back (makeSkewed (f + "cutoff", fn + "Cutoff", g, 20.0f, 20000.0f, i == 1 ? 8000.0f : 200.0f, 1000.0f, "Hz",
                                  "Cutoff or centre frequency of the filter. Lower values make a low-pass darker. "
                                  "For Formant it shifts the vowel formants up or down (1000 Hz = natural)."));
@@ -253,6 +255,11 @@ std::vector<ParamSpec> buildBaseList()
                                 "Formant filter only: morphs through the vowels A (0), E, I, O, U (1)."));
         L.push_back (makeFloat (f + "mix", fn + "Mix", g, 0.0f, 1.0f, 1.0f, "",
                                 "Dry/wet balance of the filter (0 = unfiltered, 1 = fully filtered)."));
+        L.push_back (makeFloat (f + "blend", fn + "Blend", g, 0.0f, 1.0f, 0.0f, "",
+                                "Blend 12/24 types only: morphs the response continuously, 0 = low-pass, 0.5 = band-pass, 1 = high-pass."));
+        L.push_back (makeFloat (f + "spread", fn + "Notch Spread", g, 0.0f, 3.0f, 1.0f, "oct",
+                                "Notch Spread type only: each of the two notches sits this many octaves below and above the cutoff "
+                                "(0 = one deep notch)."));
     }
 
     // ---- Envelopes --------------------------------------------------------------
@@ -319,7 +326,7 @@ std::vector<ParamSpec> buildBaseList()
     // ---- Effects --------------------------------------------------------------------
     {
         const std::string g = "Distortion";
-        L.push_back (makeBool ("dist_enable", "Distortion On", g, false, "Turns the distortion effect on or off. Effects order: Distortion, Compressor, Chorus, Phaser, EQ, Delay, Reverb."));
+        L.push_back (makeBool ("dist_enable", "Distortion On", g, false, "Turns the distortion effect on or off. The effect order is set by the Effect Order parameters."));
         L.push_back (makeChoice ("dist_type", "Distortion Type", g, { "Soft Clip", "Hard Clip", "Fold", "Tube", "Bitcrush", "Linear Fold", "Downsample" }, 0,
                                  "Character of the distortion. Soft Clip is warm, Hard Clip is aggressive, Fold is smooth (sine) wavefolding, "
                                  "Tube adds asymmetric even harmonics, Bitcrush reduces bit depth and sample rate, Linear Fold folds at sharp "
@@ -365,6 +372,27 @@ std::vector<ParamSpec> buildBaseList()
         L.push_back (makeFloat ("chorus_mix", "Chorus Mix", g, 0.0f, 1.0f, 0.5f, "", "Dry/wet balance of the chorus."));
     }
     {
+        const std::string g = "Flanger";
+        L.push_back (makeBool ("flanger_enable", "Flanger On", g, false,
+                               "Turns the flanger on or off. A flanger mixes in a very short, swept delay: a jet-like comb sweep."));
+        L.push_back (makeSkewed ("flanger_rate", "Flanger Rate", g, 0.01f, 10.0f, 0.25f, 0.5f, "Hz",
+                                 "Speed of the flanger sweep (used when Flanger Sync is off)."));
+        L.push_back (makeBool ("flanger_sync", "Flanger Sync", g, false,
+                               "If on, one flanger sweep lasts Flanger Division at the host tempo instead of following Flanger Rate."));
+        L.push_back (makeChoice ("flanger_division", "Flanger Division", g, choices::syncDivisions(), 12,
+                                 "Musical length of one flanger sweep when Flanger Sync is on."));
+        L.push_back (makeFloat ("flanger_depth", "Flanger Depth", g, 0.0f, 1.0f, 0.6f, "",
+                                "How far the sweep moves the delay around Flanger Delay (1 = from almost 0 to twice the delay)."));
+        L.push_back (makeSkewed ("flanger_delay", "Flanger Delay", g, 0.2f, 10.0f, 2.0f, 2.0f, "ms",
+                                 "Centre delay of the sweep. Shorter = higher, more metallic notches."));
+        L.push_back (makeFloat ("flanger_feedback", "Flanger Feedback", g, -0.95f, 0.95f, 0.5f, "",
+                                "Feedback of the delay. Positive and negative values resonate at different pitches; higher = more whistling."));
+        L.push_back (makeFloat ("flanger_stereo_phase", "Flanger Stereo Phase", g, 0.0f, 180.0f, 90.0f, "deg",
+                                "Offset between the left and right sweeps (0 = mono sweep, 180 = opposite, widest)."));
+        L.push_back (makeFloat ("flanger_mix", "Flanger Mix", g, 0.0f, 1.0f, 0.5f, "",
+                                "Dry/wet balance of the flanger; 0.5 gives the deepest notches."));
+    }
+    {
         const std::string g = "Phaser";
         L.push_back (makeBool ("phaser_enable", "Phaser On", g, false, "Turns the phaser on or off. A phaser sweeps notches through the spectrum."));
         L.push_back (makeSkewed ("phaser_rate", "Phaser Rate", g, 0.01f, 10.0f, 0.3f, 1.0f, "Hz", "Speed of the phaser sweep."));
@@ -372,6 +400,26 @@ std::vector<ParamSpec> buildBaseList()
         L.push_back (makeSkewed ("phaser_centre", "Phaser Centre", g, 100.0f, 8000.0f, 1000.0f, 1000.0f, "Hz", "Centre frequency of the phaser sweep."));
         L.push_back (makeFloat ("phaser_feedback", "Phaser Feedback", g, -0.95f, 0.95f, 0.5f, "", "Feedback of the phaser; higher values make the notches sharper."));
         L.push_back (makeFloat ("phaser_mix", "Phaser Mix", g, 0.0f, 1.0f, 0.5f, "", "Dry/wet balance of the phaser."));
+    }
+    {
+        const std::string g = "Filter FX";
+        L.push_back (makeBool ("filterfx_enable", "Filter FX On", g, false,
+                               "Turns the effects-chain filter on or off: one stereo filter on the whole mix (all notes together), "
+                               "with the same types as Filter 1 and 2."));
+        L.push_back (makeChoice ("filterfx_type", "Filter FX Type", g, choices::filterTypes(), 1, "Filter shape; options as filter1_type."));
+        L.push_back (makeSkewed ("filterfx_cutoff", "Filter FX Cutoff", g, 20.0f, 20000.0f, 2000.0f, 1000.0f, "Hz",
+                                 "Cutoff or centre frequency of the effects filter."));
+        L.push_back (makeFloat ("filterfx_resonance", "Filter FX Resonance", g, 0.0f, 1.0f, 0.2f, "",
+                                "Emphasis at the cutoff of the effects filter (feedback for Comb)."));
+        L.push_back (makeFloat ("filterfx_drive", "Filter FX Drive", g, 0.0f, 24.0f, 0.0f, "dB",
+                                "Gain into the effects filter's saturation stage."));
+        L.push_back (makeFloat ("filterfx_blend", "Filter FX Blend", g, 0.0f, 1.0f, 0.0f, "",
+                                "Blend types: 0 = low-pass, 0.5 = band-pass, 1 = high-pass."));
+        L.push_back (makeFloat ("filterfx_spread", "Filter FX Spread", g, 0.0f, 3.0f, 1.0f, "oct",
+                                "Notch Spread type: octaves between the cutoff and each notch."));
+        L.push_back (makeFloat ("filterfx_formant", "Filter FX Vowel", g, 0.0f, 1.0f, 0.0f, "",
+                                "Formant type: morphs through the vowels A (0), E, I, O, U (1)."));
+        L.push_back (makeFloat ("filterfx_mix", "Filter FX Mix", g, 0.0f, 1.0f, 1.0f, "", "Dry/wet balance of the effects filter."));
     }
     {
         const std::string g = "EQ";
@@ -417,6 +465,15 @@ std::vector<ParamSpec> buildBaseList()
         L.push_back (makeFloat ("reverb_predelay", "Reverb Pre-Delay", g, 0.0f, 200.0f, 10.0f, "ms", "Gap before the reverb starts."));
         L.push_back (makeFloat ("reverb_width", "Reverb Width", g, 0.0f, 1.0f, 1.0f, "", "Stereo width of the reverb tail."));
         L.push_back (makeFloat ("reverb_mix", "Reverb Mix", g, 0.0f, 1.0f, 0.25f, "", "Dry/wet balance of the reverb."));
+    }
+    {
+        const std::string g = "Effect Order";
+        const auto& fx = choices::effects();
+        for (size_t i = 0; i < fx.size(); ++i)
+            L.push_back (makeInt ("fxorder_" + fx[i].id, fx[i].name + " Position", g, 1, (int) fx.size(), (int) i + 1, "position",
+                                  "Place of the " + fx[i].name + " in the effects chain (1 = first). Effects run in ascending "
+                                  "position; equal positions keep the default order. Global distortion placed after another effect "
+                                  "runs without oversampling; Per Voice distortion always comes first."));
     }
 
     // Choice/bool/int parameters are never modulatable (they switch modes).
@@ -477,7 +534,15 @@ const std::vector<std::string>& oscDestinations()
 const std::vector<std::string>& filterTypes()
 {
     static const std::vector<std::string> c { "Low-pass 12", "Low-pass 24", "High-pass 12", "High-pass 24", "Band-pass 12",
-                                              "Band-pass 24", "Notch", "Comb +", "Comb -", "Formant" };
+                                              "Band-pass 24", "Notch", "Comb +", "Comb -", "Formant", "Blend 12", "Blend 24",
+                                              "Notch Spread" };
+    return c;
+}
+const std::vector<EffectInfo>& effects()
+{
+    static const std::vector<EffectInfo> c { { "dist", "Distortion" }, { "comp", "Compressor" }, { "chorus", "Chorus" },
+                                             { "flanger", "Flanger" },  { "phaser", "Phaser" },   { "filterfx", "Filter FX" },
+                                             { "eq", "EQ" },            { "delay", "Delay" },     { "reverb", "Reverb" } };
     return c;
 }
 const std::vector<std::string>& lfoShapes()

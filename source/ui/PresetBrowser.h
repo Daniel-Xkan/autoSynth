@@ -1,7 +1,8 @@
 #pragma once
 
-// Preset browser (full-window overlay): search over names and descriptions, filters with counts
-// (Type, Character, Source), a ruled table (selected row inverted), and the selected preset's
+// Preset browser (full-window overlay): search over names, descriptions and authors, filters with
+// counts (Favourites, Type, Character, Source), a ruled table with a favourite star per row
+// (selected row inverted), and the selected preset's
 // details: level over time of a rendered test note, description, measured traits, Load and
 // "Load and ask Claude to change it".
 
@@ -41,6 +42,8 @@ public:
     void selectByName (const juce::String& name);
 
     class List;
+    // A five-point star (favourite mark), filled or outlined.
+    static void drawStar (juce::Graphics&, juce::Rectangle<float> area, bool filled);
 
 private:
     void run() override;
@@ -66,6 +69,7 @@ private:
     std::vector<int> shown;
     int selected = -1;  // index into the store
 
+    juce::Rectangle<int> favArea;  // "Favourites only" filter
     juce::Rectangle<int> topBar, titleCell, closeCell, searchHint, nav, centre, detail, graphArea, explainArea, headArea;
 
     juce::CriticalSection previewLock;  // UI <-> preview thread only; never the audio thread

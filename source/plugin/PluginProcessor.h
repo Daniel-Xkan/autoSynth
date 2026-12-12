@@ -86,6 +86,38 @@ public:
     bool isKeyboardShown() const noexcept;
     void setKeyboardShown (bool shown) noexcept { keyboardShown.store (shown ? 1 : 0); }
 
+    //==============================================================================
+    // MIDI learn. The next controller (CC 0-119) arriving from the host or a MIDI device after
+    // startMidiLearn() is mapped to the parameter; a mapped CC then sets the parameter across its
+    // whole range (CC 0 = minimum, 127 = maximum). One CC drives one parameter and a parameter has
+    // at most one CC. Mappings are saved in the plugin state, not in presets. The on-screen
+    // keyboard's notes take their own path and are never learned.
+    // The audio thread reads and writes the map through atomics; no locks, no allocation.
+    void startMidiLearn (int paramIndex) noexcept { learnTarget.store (paramIndex); }
+    void cancelMidiLearn() noexcept { learnTarget.store (-1); }
+    int getMidiLearnTarget() const noexcept { return learnTarget.load(); }
+    int getMidiCcFor (int paramIndex) const noexcept;  // -1 if none
+    int getMidiMappedParam (int cc) const noexcept;    // -1 if none
+    void setMidiMapping (int cc, int paramIndex) noexcept;  // paramIndex -1 clears the CC
+    void forgetMidi (int paramIndex) noexcept;
+    void clearMidiMappings() noexcept;
+    // Message thread: tells the host (and attachments) about parameters a CC moved. The editor calls
+    // it from its timer; without an editor the sound still follows the CC.
+    void flushMidiLearnUpdates();
+    // Applies the map to a MIDI buffer (audio thread; exposed for tests).
+    void applyMidiLearn (const juce::MidiBuffer& midi) noexcept;
+
+    //==============================================================================
+    // Output scope. While enabled, the audio thread copies the output (mono sum) into a lock-free
+    // FIFO; the editor pulls it at its frame rate. When the FIFO is full new samples are dropped.
+    static constexpr int kScopeFifoSize = 8192;
+    void setScopeEnabled (bool on) noexcept { scopeShown.store (on ? 1 : 0); }
+    bool isScopeEnabled() const noexcept { return scopeShown.load() > 0; }
+    // Copies up to maxSamples of the oldest unread output into dest; returns how many.
+    int readScope (float* dest, int maxSamples) noexcept;
+    // Audio thread: appends n samples (mono sum of L and R; R may be null). Exposed for tests.
+    void pushScope (const float* L, const float* R, int n) noexcept;
+
     juce::AudioProcessorValueTreeState& getState() noexcept { return apvts; }
     // Oversampling factor used by the last processed block (offline renders use 4x).
     int getOversamplingFactor() const noexcept { return engine.getOversamplingFactor(); }
@@ -113,6 +145,16 @@ private:
     juce::MidiKeyboardState keyboardState;
     juce::MidiBuffer keyboardMidi;  // scratch for merging; preallocated so processBlock never grows it
     std::atomic<int> keyboardShown { -1 };  // -1: not chosen yet (use the default for this wrapper)
+
+    std::array<std::atomic<int>, 128> ccMap {};  // CC -> parameter index, -1 = none
+    std::atomic<int> learnTarget { -1 };
+    static constexpr int kLearnFifoSize = 256;
+    juce::AbstractFifo learnFifo { kLearnFifoSize };
+    std::array<int, kLearnFifoSize> learnChanged {};  // parameters moved by a CC (audio -> message)
+
+    std::atomic<int> scopeShown { 0 };
+    juce::AbstractFifo scopeFifo { kScopeFifoSize };
+    std::array<float, kScopeFifoSize> scopeData {};
 
     static constexpr int kUiFifoSize = 256;
     juce::AbstractFifo uiFifo { kUiFifoSize };

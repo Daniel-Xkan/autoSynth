@@ -77,6 +77,8 @@ AutoSynthProcessor::AutoSynthProcessor()
         jassert (rawValues.back() != nullptr && params.back() != nullptr);
     }
     keyboardMidi.ensureSize (kKeyboardMidiBytes);
+    for (auto& m : ccMap)
+        m.store (-1);
 }
 
 AutoSynthProcessor::~AutoSynthProcessor()
@@ -151,6 +153,9 @@ void AutoSynthProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         handle (scope.startIndex2, scope.blockSize2);
     }
 
+    // MIDI learn: controllers from the host / devices (the on-screen keyboard only sends notes).
+    applyMidiLearn (midi);
+
     // On-screen keyboard: its pending notes (with their relative timing) go into the same MIDI
     // stream as the host's. The scratch buffer is preallocated, so this does not allocate; the
     // keyboard state's lock is only ever held briefly by the message thread.
@@ -167,6 +172,9 @@ void AutoSynthProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         engine.process (buffer, keyboardMidi);
     }
 
+    if (scopeShown.load (std::memory_order_relaxed) > 0 && buffer.getNumChannels() > 0)
+        pushScope (buffer.getReadPointer (0), buffer.getNumChannels() > 1 ? buffer.getReadPointer (1) : nullptr, buffer.getNumSamples());
+
     if (const int n = buffer.getNumSamples(); n > 0 && currentSampleRate > 0.0)
     {
         const double used = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - startTicks);
@@ -174,6 +182,110 @@ void AutoSynthProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         const float prev = cpuLoad.load (std::memory_order_relaxed);
         cpuLoad.store (prev + 0.05f * (load - prev), std::memory_order_relaxed);
     }
+}
+
+//==============================================================================
+void AutoSynthProcessor::applyMidiLearn (const juce::MidiBuffer& midi) noexcept
+{
+    for (const auto meta : midi)
+    {
+        if (meta.numBytes != 3 || (meta.data[0] & 0xf0) != 0xb0)
+            continue;
+        const int cc = meta.data[1], value = meta.data[2];
+        if (cc >= 120)
+            continue;  // channel mode messages
+        int target = learnTarget.load();
+        if (target >= 0 && target < (int) params.size() && learnTarget.compare_exchange_strong (target, -1))
+            setMidiMapping (cc, target);
+        const int index = ccMap[(size_t) cc].load (std::memory_order_relaxed);
+        if (index < 0 || index >= (int) rawValues.size())
+            continue;
+        const auto& spec = parameterList()[(size_t) index];
+        const float plain = spec.snap (spec.fromNormalised ((float) value / 127.0f));
+        rawValues[(size_t) index]->store (plain, std::memory_order_relaxed);
+        engine.setParameter (index, plain);
+        const auto scope = learnFifo.write (1);
+        if (scope.blockSize1 > 0)
+            learnChanged[(size_t) scope.startIndex1] = index;
+        else if (scope.blockSize2 > 0)
+            learnChanged[(size_t) scope.startIndex2] = index;
+    }
+}
+
+int AutoSynthProcessor::getMidiCcFor (int paramIndex) const noexcept
+{
+    for (int cc = 0; cc < 128; ++cc)
+        if (ccMap[(size_t) cc].load() == paramIndex && paramIndex >= 0)
+            return cc;
+    return -1;
+}
+
+int AutoSynthProcessor::getMidiMappedParam (int cc) const noexcept
+{
+    return cc >= 0 && cc < 128 ? ccMap[(size_t) cc].load() : -1;
+}
+
+void AutoSynthProcessor::setMidiMapping (int cc, int paramIndex) noexcept
+{
+    if (cc < 0 || cc >= 120)
+        return;
+    if (paramIndex >= 0)
+        for (auto& m : ccMap)
+            if (m.load() == paramIndex)
+                m.store (-1);
+    ccMap[(size_t) cc].store (paramIndex >= 0 && paramIndex < (int) params.size() ? paramIndex : -1);
+}
+
+void AutoSynthProcessor::forgetMidi (int paramIndex) noexcept
+{
+    for (auto& m : ccMap)
+        if (m.load() == paramIndex)
+            m.store (-1);
+}
+
+void AutoSynthProcessor::clearMidiMappings() noexcept
+{
+    for (auto& m : ccMap)
+        m.store (-1);
+}
+
+void AutoSynthProcessor::flushMidiLearnUpdates()
+{
+    const auto scope = learnFifo.read (learnFifo.getNumReady());
+    auto handle = [this] (int start, int size)
+    {
+        for (int i = 0; i < size; ++i)
+        {
+            const int index = learnChanged[(size_t) (start + i)];
+            if (auto* p = params[(size_t) index])
+                p->setValueNotifyingHost (p->convertTo0to1 (rawValues[(size_t) index]->load()));
+        }
+    };
+    handle (scope.startIndex1, scope.blockSize1);
+    handle (scope.startIndex2, scope.blockSize2);
+}
+
+void AutoSynthProcessor::pushScope (const float* L, const float* R, int n) noexcept
+{
+    const auto scope = scopeFifo.write (juce::jmin (n, scopeFifo.getFreeSpace()));
+    auto copy = [&] (int start, int size, int offset)
+    {
+        for (int i = 0; i < size; ++i)
+        {
+            const float l = L[offset + i];
+            scopeData[(size_t) (start + i)] = R != nullptr ? 0.5f * (l + R[offset + i]) : l;
+        }
+    };
+    copy (scope.startIndex1, scope.blockSize1, 0);
+    copy (scope.startIndex2, scope.blockSize2, scope.blockSize1);
+}
+
+int AutoSynthProcessor::readScope (float* dest, int maxSamples) noexcept
+{
+    const auto scope = scopeFifo.read (juce::jmin (maxSamples, scopeFifo.getNumReady()));
+    std::copy_n (scopeData.begin() + scope.startIndex1, scope.blockSize1, dest);
+    std::copy_n (scopeData.begin() + scope.startIndex2, scope.blockSize2, dest + scope.blockSize1);
+    return scope.blockSize1 + scope.blockSize2;
 }
 
 //==============================================================================
@@ -319,7 +431,13 @@ void AutoSynthProcessor::getStateInformation (juce::MemoryBlock& destData)
     {
         auto* editor = new juce::DynamicObject();
         editor->setProperty ("keyboard", isKeyboardShown());
+        editor->setProperty ("scope", isScopeEnabled());
         obj->setProperty ("editor", juce::var (editor));
+        auto* map = new juce::DynamicObject();
+        for (int cc = 0; cc < 128; ++cc)
+            if (const int p = ccMap[(size_t) cc].load(); p >= 0)
+                map->setProperty (juce::Identifier (parameterList()[(size_t) p].id), cc);
+        obj->setProperty ("midi_map", juce::var (map));
     }
     const auto json = juce::JSON::toString (root, false) + "\n";
     destData.replaceAll (json.toRawUTF8(), json.getNumBytesAsUTF8());
@@ -330,8 +448,23 @@ void AutoSynthProcessor::setStateInformation (const void* data, int sizeInBytes)
     const auto json = juce::String::fromUTF8 (static_cast<const char*> (data), sizeInBytes);
     juce::var root;
     if (juce::JSON::parse (json, root).wasOk())
-        if (auto* editor = root.getProperty ("editor", {}).getDynamicObject(); editor != nullptr && editor->hasProperty ("keyboard"))
-            setKeyboardShown ((bool) editor->getProperty ("keyboard"));
+    {
+        if (auto* editor = root.getProperty ("editor", {}).getDynamicObject(); editor != nullptr)
+        {
+            if (editor->hasProperty ("keyboard"))
+                setKeyboardShown ((bool) editor->getProperty ("keyboard"));
+            if (editor->hasProperty ("scope"))
+                setScopeEnabled ((bool) editor->getProperty ("scope"));
+        }
+        // MIDI learn map ("midi_map": {"<parameter id>": cc}). A state without one keeps the current map.
+        if (auto* map = root.getProperty ("midi_map", {}).getDynamicObject())
+        {
+            clearMidiMappings();
+            for (const auto& kv : map->getProperties())
+                if (const int p = findParamIndex (kv.name.toString().toStdString()); p >= 0 && (kv.value.isInt() || kv.value.isDouble()))
+                    setMidiMapping ((int) kv.value, p);
+        }
+    }
     loadPresetJson (json);
 }
 

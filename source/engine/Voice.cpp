@@ -38,141 +38,6 @@ const std::vector<int8_t>& stereoGroups()
 } // namespace
 
 //==============================================================================
-// Per-voice stereo filter
-void Voice::VoiceFilter::prepare (float maxSampleRate)
-{
-    sampleRate = maxSampleRate;
-    for (auto& c : comb)
-        c.prepare ((int) (maxSampleRate / 20.0f) + 8);
-    reset();
-}
-
-void Voice::VoiceFilter::setSampleRate (float sr)
-{
-    sampleRate = sr;
-    reset();
-}
-
-void Voice::VoiceFilter::reset()
-{
-    for (auto& s : s1) s.reset();
-    for (auto& s : s2) s.reset();
-    for (auto& f : formant)
-        for (auto& s : f) s.reset();
-    for (auto& c : comb) c.reset();
-}
-
-void Voice::VoiceFilter::update (int ch, int newType, float cutoff, float resonance, float driveDb, float vowel)
-{
-    type = newType;
-    resonance = clamp01 (resonance);
-    const int c0 = ch < 0 ? 0 : ch, c1 = ch < 0 ? 1 : ch;
-    for (int c = c0; c <= c1; ++c)
-    {
-        const auto cc = (size_t) c;
-        useDrive[cc] = driveDb > 0.05f;
-        drive[cc] = dbToGain (driveDb);
-
-        switch (type)
-        {
-            case 0: case 2: case 4: case 6:  // 12 dB/oct types and notch
-                k1[cc] = 2.0f * (1.0f - 0.98f * resonance);
-                s1[cc].set (cutoff, sampleRate, k1[cc]);
-                break;
-            case 1: case 3: case 5:  // 24 dB/oct: Butterworth first stage, resonant second stage
-                k1[cc] = 1.8478f;
-                k2[cc] = 0.7654f * (1.0f - 0.97f * resonance);
-                s1[cc].set (cutoff, sampleRate, k1[cc]);
-                s2[cc].set (cutoff, sampleRate, k2[cc]);
-                break;
-            case 7: case 8:
-                combDelay[cc] = std::clamp (sampleRate / std::max (cutoff, 20.0f), 1.0f, (float) comb[0].capacity());
-                combFeedback[cc] = (type == 7 ? 1.0f : -1.0f) * resonance * 0.98f;
-                break;
-            case 9:
-            default:
-            {
-                float f[3];
-                VowelFormants::get (vowel, f);
-                const float shift = std::clamp (cutoff / 1000.0f, 0.25f, 4.0f);
-                formantK[cc] = 1.0f / (4.0f + resonance * 16.0f);
-                for (int m = 0; m < 3; ++m)
-                    formant[(size_t) m][cc].set (f[m] * shift, sampleRate, formantK[cc]);
-                break;
-            }
-        }
-    }
-}
-
-template <typename Fn>
-void Voice::VoiceFilter::forEach (float* L, float* R, int n, const float* mix, Fn&& fn)
-{
-    float* bufs[2] = { L, R };
-    for (int c = 0; c < 2; ++c)
-    {
-        float* b = bufs[c];
-        const bool drv = useDrive[(size_t) c];
-        const float g = drive[(size_t) c], m = mix[c];
-        for (int i = 0; i < n; ++i)
-        {
-            const float dry = b[i];
-            const float x = drv ? std::tanh (g * dry) : dry;
-            const float y = fn (c, x);
-            b[i] = dry + m * (y - dry);
-        }
-    }
-}
-
-void Voice::VoiceFilter::process (float* L, float* R, int n, float mixL, float mixR)
-{
-    const float mix[2] = { mixL, mixR };
-    float bp = 0.0f, hp = 0.0f;
-    switch (type)
-    {
-        case 0: forEach (L, R, n, mix, [&] (int c, float x) { return s1[(size_t) c].process (x, bp, hp); }); break;
-        case 1: forEach (L, R, n, mix, [&] (int c, float x)
-                         { return s2[(size_t) c].process (s1[(size_t) c].process (x, bp, hp), bp, hp); }); break;
-        case 2: forEach (L, R, n, mix, [&] (int c, float x) { s1[(size_t) c].process (x, bp, hp); return hp; }); break;
-        case 3: forEach (L, R, n, mix, [&] (int c, float x)
-                         {
-                             s1[(size_t) c].process (x, bp, hp);
-                             s2[(size_t) c].process (hp, bp, hp);
-                             return hp;
-                         }); break;
-        case 4: forEach (L, R, n, mix, [&] (int c, float x) { s1[(size_t) c].process (x, bp, hp); return bp * k1[(size_t) c]; }); break;
-        case 5: forEach (L, R, n, mix, [&] (int c, float x)
-                         {
-                             s1[(size_t) c].process (x, bp, hp);
-                             s2[(size_t) c].process (bp * k1[(size_t) c], bp, hp);
-                             return bp * k2[(size_t) c];
-                         }); break;
-        case 6: forEach (L, R, n, mix, [&] (int c, float x) { s1[(size_t) c].process (x, bp, hp); return x - k1[(size_t) c] * bp; }); break;
-        case 7: case 8:
-            forEach (L, R, n, mix, [&] (int c, float x)
-                     {
-                         auto& d = comb[(size_t) c];
-                         const float fb = combFeedback[(size_t) c];
-                         const float y = x + fb * d.read (combDelay[(size_t) c]);
-                         d.push (y);
-                         return y * (1.0f - 0.5f * std::abs (fb));
-                     });
-            break;
-        default:
-            forEach (L, R, n, mix, [&] (int c, float x)
-                     {
-                         float y = 0.0f;
-                         for (int m = 0; m < 3; ++m)
-                         {
-                             formant[(size_t) m][(size_t) c].process (x, bp, hp);
-                             y += VowelFormants::gain[m] * bp * formantK[(size_t) c];
-                         }
-                         return y * 2.0f;
-                     });
-            break;
-    }
-}
-
-//==============================================================================
 void Voice::prepare (float sr, int numParams)
 {
     baseRate = sr;
@@ -813,8 +678,15 @@ void Voice::render (float* outL, float* outR, int n, const VoiceContext& ctx)
         {
             const float keytrack = vals[(size_t) fp.keytrack];
             const float cutoff = std::clamp (vals[(size_t) fp.cutoff] * std::exp2 ((currentNote - 60.0f) / 12.0f * keytrack), 20.0f, 20000.0f);
-            filter.update (channel, (int) vals[(size_t) fp.type], cutoff, vals[(size_t) fp.resonance], vals[(size_t) fp.drive],
-                           vals[(size_t) fp.formant]);
+            dsp::StereoMultiFilter::Settings fs;
+            fs.type = (int) vals[(size_t) fp.type];
+            fs.cutoff = cutoff;
+            fs.resonance = vals[(size_t) fp.resonance];
+            fs.driveDb = vals[(size_t) fp.drive];
+            fs.vowel = vals[(size_t) fp.formant];
+            fs.blend = vals[(size_t) fp.blend];
+            fs.spreadOct = vals[(size_t) fp.spread];
+            filter.update (channel, fs);
             return clamp01 (vals[(size_t) fp.mix]);
         };
         if (filterSplit[(size_t) f])

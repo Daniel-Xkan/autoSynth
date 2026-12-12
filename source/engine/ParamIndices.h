@@ -19,7 +19,7 @@ struct ParamIndices
     };
     struct Filter
     {
-        int enable, type, cutoff, resonance, drive, keytrack, formant, mix;
+        int enable, type, cutoff, resonance, drive, keytrack, formant, mix, blend, spread;
     };
     struct Env
     {
@@ -54,6 +54,9 @@ struct ParamIndices
         eqHighGain, eqHighResonance, eqMix;
     int delayEnable, delayTime, delaySync, delayDivision, delayFeedback, delayPingPong, delayHighCut, delayLowCut, delayMix;
     int reverbEnable, reverbSize, reverbDecay, reverbDamping, reverbPreDelay, reverbWidth, reverbMix;
+    int flangerEnable, flangerRate, flangerSync, flangerDivision, flangerDepth, flangerDelay, flangerFeedback, flangerStereoPhase, flangerMix;
+    int filterFxEnable, filterFxType, filterFxCutoff, filterFxResonance, filterFxDrive, filterFxBlend, filterFxSpread, filterFxFormant, filterFxMix;
+    std::array<int, kNumEffects> fxOrder {};  // fxorder_<id>, in choices::effects() order
 
     static const ParamIndices& get()
     {
@@ -133,6 +136,8 @@ private:
             x.keytrack = I (f + "keytrack");
             x.formant = I (f + "formant");
             x.mix = I (f + "mix");
+            x.blend = I (f + "blend");
+            x.spread = I (f + "spread");
         }
         for (int i = 0; i < kNumEnvelopes; ++i)
         {
@@ -190,6 +195,14 @@ private:
         reverbEnable = I ("reverb_enable"); reverbSize = I ("reverb_size"); reverbDecay = I ("reverb_decay");
         reverbDamping = I ("reverb_damping"); reverbPreDelay = I ("reverb_predelay"); reverbWidth = I ("reverb_width");
         reverbMix = I ("reverb_mix");
+        flangerEnable = I ("flanger_enable"); flangerRate = I ("flanger_rate"); flangerSync = I ("flanger_sync");
+        flangerDivision = I ("flanger_division"); flangerDepth = I ("flanger_depth"); flangerDelay = I ("flanger_delay");
+        flangerFeedback = I ("flanger_feedback"); flangerStereoPhase = I ("flanger_stereo_phase"); flangerMix = I ("flanger_mix");
+        filterFxEnable = I ("filterfx_enable"); filterFxType = I ("filterfx_type"); filterFxCutoff = I ("filterfx_cutoff");
+        filterFxResonance = I ("filterfx_resonance"); filterFxDrive = I ("filterfx_drive"); filterFxBlend = I ("filterfx_blend");
+        filterFxSpread = I ("filterfx_spread"); filterFxFormant = I ("filterfx_formant"); filterFxMix = I ("filterfx_mix");
+        for (int e = 0; e < kNumEffects; ++e)
+            fxOrder[(size_t) e] = I ("fxorder_" + choices::effects()[(size_t) e].id);
     }
 };
 

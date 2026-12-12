@@ -75,6 +75,7 @@ private:
     std::unique_ptr<juce::Component> overlayComp;
     Overlay current = Overlay::None;
     int cpuTick = 0;
+    int lastLearnTarget = -1;
 };
 
 } // namespace autosynth::ui

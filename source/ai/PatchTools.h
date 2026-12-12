@@ -96,4 +96,7 @@ private:
 // unit, default, description). Deterministic, so it caches well.
 juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs = parameterList());
 
+// Effect indices (choices::effects()) in the order the fxorder_* values put them.
+std::vector<int> effectOrder (const std::vector<float>& values);
+
 } // namespace autosynth::ai

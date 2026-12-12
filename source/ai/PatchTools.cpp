@@ -395,9 +395,22 @@ ToolOutcome PatchToolbox::getPatch (const juce::var& input) const
         mods.add (route);
     }
 
+    auto result = makeObject ({ { "values", juce::var (vals) }, { "modulation", mods },
+                                { "note", includeDefaults ? "all values listed" : "parameters not listed are at their default" } });
+    // The resulting effect order, only when it differs from the default.
+    const auto order = effectOrder (values);
+    bool reordered = false;
+    for (size_t e = 0; e < order.size(); ++e)
+        reordered = reordered || order[e] != (int) e;
+    if (reordered && (filter.isEmpty() || juce::String ("Effect Order").containsIgnoreCase (filter) || filter.startsWithIgnoreCase ("fxorder")))
+    {
+        juce::StringArray names;
+        for (int e : order)
+            names.add (choices::effects()[(size_t) e].name);
+        result.getDynamicObject()->setProperty ("effect_order", names.joinIntoString (" > "));
+    }
     ToolOutcome o;
-    o.result = resultJson (makeObject ({ { "values", juce::var (vals) }, { "modulation", mods },
-                                         { "note", includeDefaults ? "all values listed" : "parameters not listed are at their default" } }));
+    o.result = resultJson (result);
     return o;
 }
 
@@ -664,6 +677,32 @@ std::string withoutDigits (const std::string& text)
 }
 } // namespace
 
+namespace
+{
+int findParamIndexIn (const std::vector<ParamSpec>& specs, const std::string& id)
+{
+    for (size_t i = 0; i < specs.size(); ++i)
+        if (specs[i].id == id)
+            return (int) i;
+    return -1;
+}
+} // namespace
+
+std::vector<int> effectOrder (const std::vector<float>& values)
+{
+    const auto& fx = choices::effects();
+    std::vector<int> order;
+    std::vector<long> pos;
+    for (size_t e = 0; e < fx.size(); ++e)
+    {
+        order.push_back ((int) e);
+        const int i = findParamIndex ("fxorder_" + fx[e].id);
+        pos.push_back (i >= 0 && i < (int) values.size() ? std::lround (values[(size_t) i]) : (long) e + 1);
+    }
+    std::stable_sort (order.begin(), order.end(), [&] (int a, int b) { return pos[(size_t) a] < pos[(size_t) b]; });
+    return order;
+}
+
 juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
 {
     juce::String p;
@@ -687,11 +726,81 @@ juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
 
     std::map<std::string, std::string> seen;  // description -> first id
     std::map<std::string, int> seenOptions;   // id without digits -> first parameter with those options
+
+    // A repeated section (Oscillator 2 and 3, Filter 2, Envelope 3 and 4, LFO 2 to 4) whose
+    // parameters match an earlier section's apart from the number and the defaults is written as
+    // one line: which section it copies and the defaults that differ.
+    std::map<std::string, std::string> groupSignature;  // group -> signature
+    std::map<std::string, std::string> firstWithSignature;  // signature -> first group
+    {
+        std::map<std::string, std::string> sig;
+        for (const auto& s : specs)
+        {
+            auto& g = sig[s.group];
+            g += withoutDigits (s.id) + "|" + std::to_string ((int) s.type) + "|" + std::to_string (s.min) + "|" + std::to_string (s.max)
+                 + "|" + std::to_string (s.skew) + "|" + (s.modulatable ? "m" : "") + "|" + s.unit + "|" + withoutDigits (s.description)
+                 + "|" + std::to_string (s.choices.size()) + "\n";
+        }
+        for (const auto& s : specs)
+            if (groupSignature.count (s.group) == 0)
+            {
+                groupSignature[s.group] = sig[s.group];
+                firstWithSignature.emplace (sig[s.group], s.group);
+            }
+    }
+    auto prefixOf = [] (const std::string& id) { return id.substr (0, id.find ('_') + 1); };
+    auto firstOfGroup = [&specs] (const std::string& g) -> const ParamSpec*
+    {
+        for (const auto& x : specs)
+            if (x.group == g)
+                return &x;
+        return nullptr;
+    };
+
     std::string group;
     for (const auto& s : specs)
     {
         if (s.group == "Mod Matrix")
             continue;
+        if (const auto& model = firstWithSignature[groupSignature[s.group]]; model != s.group && prefixOf (s.id) != s.id)
+        {
+            if (group == s.group)
+                continue;
+            group = s.group;
+            const auto* m = firstOfGroup (model);
+            const auto from = prefixOf (m->id), to = prefixOf (s.id);
+            p << "\n## " << group << "\n" << to << "*: same parameters as " << model << " with " << to << " for " << from;
+            juce::StringArray defaults;
+            for (const auto& o : specs)
+                if (o.group == s.group)
+                {
+                    const auto mid = from + o.id.substr (to.size());
+                    const int mi = findParamIndexIn (specs, mid);
+                    if (mi < 0 || specs[(size_t) mi].defaultValue != o.defaultValue)
+                        defaults.add (juce::String (o.id) + " " + formatValue (o, o.defaultValue));
+                }
+            if (! defaults.isEmpty())
+                p << "; defaults that differ: " << defaults.joinIntoString (", ");
+            p << ".\n";
+            continue;
+        }
+        if (s.group == "Effect Order")
+        {
+            // One line for the whole group: the positions only differ by effect.
+            if (group == s.group)
+                continue;
+            group = s.group;
+            p << "\n## " << group << "\n";
+            juce::StringArray ids;
+            for (const auto& o : specs)
+                if (o.group == s.group)
+                    ids.add (juce::String (o.id) + ": def " + formatValue (o, o.defaultValue));
+            p << ids.joinIntoString (", ") << " (each " << numberText (s.min) << ".." << numberText (s.max)
+              << " int) - Place of each effect in the chain, 1 = first; effects run in ascending position, ties keep the "
+                 "default order. To move one effect, renumber the positions. Global distortion placed after another effect runs "
+                 "without oversampling; Per Voice distortion always comes first. get_patch shows the result as effect_order.\n";
+            continue;
+        }
         if (s.group != group)
         {
             group = s.group;
@@ -702,9 +811,11 @@ juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
         {
             case ParamType::Choice:
             {
-                // A repeated section's menu lists its options once.
-                const auto optionsKey = withoutDigits (s.id);
-                if (const auto o = seenOptions.find (optionsKey); o != seenOptions.end() && specs[(size_t) o->second].choices == s.choices)
+                // A list of options is written once; later menus with the same options point to it.
+                std::string optionsKey;
+                for (const auto& x : s.choices)
+                    optionsKey += x + "|";
+                if (const auto o = seenOptions.find (optionsKey); o != seenOptions.end())
                 {
                     range = "options as " + juce::String (specs[(size_t) o->second].id);
                     break;

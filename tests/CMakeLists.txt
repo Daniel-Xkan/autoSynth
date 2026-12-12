@@ -10,6 +10,7 @@ add_executable(AutoSynthTests
     EngineTests.cpp
     EngineUpgradeTests.cpp
     SynthFeatureTests.cpp
+    Batch2FeatureTests.cpp
     AiTests.cpp
     AiListenTests.cpp
     UiTests.cpp)

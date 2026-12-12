@@ -419,11 +419,33 @@ void EditorSession::stepPreset (int delta)
     loadPreset (i);
 }
 
-int EditorSession::saveCurrent (const juce::String& name, juce::String& error)
+juce::String EditorSession::suggestedAuthor() const
 {
-    const bool byClaude = edited || source == PresetSource::Claude;
+    if (! savingCreditsClaude())
+        return prefs.author;
+    return prefs.author.isEmpty() ? juce::String ("Claude") : prefs.author + " with Claude";
+}
+
+int EditorSession::saveCurrent (const juce::String& name, juce::String& error, const juce::String& author)
+{
+    const bool byClaude = savingCreditsClaude();
+    auto who = author.trim();
+    if (byClaude && who.isNotEmpty() && ! who.containsIgnoreCase ("claude"))
+        who << " with Claude";  // AI-written presets always credit Claude
     const int i = store.save (name, proc.getCurrentPreset().values, byClaude ? PresetSource::Claude : PresetSource::User,
-                              byClaude ? lastSummary : juce::String(), error);
+                              byClaude ? lastSummary : juce::String(), error, who);
+    if (i >= 0)
+    {
+        // Remember the person's own name for next time.
+        auto own = who.upToFirstOccurrenceOf (" with Claude", false, true).trim();
+        if (own.equalsIgnoreCase ("claude"))
+            own = {};
+        if (own != prefs.author && (own.isNotEmpty() || ! byClaude))
+        {
+            prefs.author = own;
+            prefs.save();
+        }
+    }
     if (i >= 0)
     {
         proc.presetName = store.all()[(size_t) i].name;

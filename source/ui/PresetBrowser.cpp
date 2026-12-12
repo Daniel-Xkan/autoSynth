@@ -92,7 +92,7 @@ class PresetBrowser::List final : public juce::Component
 {
 public:
     explicit List (PresetBrowser& o) : owner (o) {}
-    static constexpr int rowH = 44;
+    static constexpr int rowH = 44, starW = 22;
 
     void paint (juce::Graphics& g) override
     {
@@ -113,9 +113,11 @@ public:
             g.fillRect (0, y + rowH - 1, w, 1);
             const auto fg = sel ? t.paper : t.ink;
             const auto fg2 = sel ? t.paper.withAlpha (0.8f) : t.muted;
+            g.setColour (p.favourite ? fg : (sel ? t.paper.withAlpha (0.6f) : t.rule));
+            drawStar (g, juce::Rectangle<float> (2.0f, (float) y + rowH * 0.5f - 6.0f, 12.0f, 12.0f), p.favourite);
             g.setColour (fg);
             g.setFont (fonts::barlow (14.0f, fonts::Weight::Medium));
-            g.drawText (p.name, 0, y, 186, rowH, juce::Justification::centredLeft, true);
+            g.drawText (p.name, starW, y, 186 - starW, rowH, juce::Justification::centredLeft, true);
             g.setFont (fonts::barlow (14.0f));
             g.setColour (fg2);
             g.drawText (p.type, 190, y, 66, rowH, juce::Justification::centredLeft, true);
@@ -136,6 +138,15 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         const int row = e.getPosition().y / rowH;
+        if (row >= 0 && row < (int) owner.shown.size() && e.getPosition().x < starW)
+        {
+            // The star toggles the favourite.
+            auto& store = owner.ctx.session.presets();
+            const auto& p = store.all()[(size_t) owner.shown[(size_t) row]];
+            store.setFavourite (p.name, ! p.favourite);
+            owner.refreshList();
+            return;
+        }
         if (row >= 0 && row < (int) owner.shown.size())
         {
             owner.selected = owner.shown[(size_t) row];
@@ -242,8 +253,10 @@ void PresetBrowser::resized()
     viewport.setBounds (centre.withTrimmedTop (38));
     list->setSize (viewport.getMaximumVisibleWidth(), juce::jmax (1, (int) shown.size()) * List::rowH);
 
-    // Filters: three groups of square checkboxes with counts.
-    int y = nav.getY() + 20;
+    // Filters: Favourites, then three groups of square checkboxes with counts.
+    int y = nav.getY() + 20 + 20;
+    favArea = { nav.getX() + 24, y, nav.getWidth() - 48, 25 };
+    y += 25 + 22;
     PresetStore::Facet last = PresetStore::Facet::Type;
     bool first = true;
     for (auto& it : items)
@@ -296,6 +309,21 @@ void PresetBrowser::paint (juce::Graphics& g)
     g.drawText ("Searches names and descriptions", searchHint.withTrimmedRight (24), juce::Justification::centredRight, false);
 
     // Filters.
+    {
+        g.setColour (t.muted);
+        g.setFont (fonts::barlow (12.0f));
+        g.drawText ("Show", favArea.getX(), favArea.getY() - 20, 160, 16, juce::Justification::centredLeft, false);
+        const auto box = juce::Rectangle<float> ((float) favArea.getX(), (float) favArea.getCentreY() - 4.0f, 10.0f, 10.0f);
+        g.setColour (filter.favouritesOnly ? t.ink : juce::Colours::transparentBlack);
+        g.fillRect (box);
+        g.setColour (t.ink);
+        g.drawRect (box, 1.0f);
+        g.setFont (fonts::barlow (14.0f));
+        g.drawText ("Favourites", favArea.withTrimmedLeft (20), juce::Justification::centredLeft, false);
+        g.setColour (t.muted);
+        g.setFont (fonts::barlow (12.0f));
+        g.drawText (juce::String (ctx.session.presets().numFavourites()), favArea, juce::Justification::centredRight, false);
+    }
     const char* titles[] = { "Type", "Character", "Source" };
     int lastFacet = -1;
     for (const auto& it : items)
@@ -328,7 +356,7 @@ void PresetBrowser::paint (juce::Graphics& g)
     g.setColour (t.muted);
     g.setFont (fonts::barlow (12.0f, fonts::Weight::Medium));
     const int hy = headArea.getY() + 12, hh = headArea.getHeight() - 12;
-    g.drawText ("Name", headArea.getX(), hy, 180, hh, juce::Justification::centredLeft, false);
+    g.drawText ("Name", headArea.getX() + List::starW, hy, 180 - List::starW, hh, juce::Justification::centredLeft, false);
     g.drawText ("Type", headArea.getX() + 190, hy, 60, hh, juce::Justification::centredLeft, false);
     g.drawText ("Character", headArea.getX() + 260, hy, 160, hh, juce::Justification::centredLeft, false);
     g.drawText ("Source", headArea.getRight() - 8 - 76, hy, 76, hh, juce::Justification::centredRight, false);
@@ -340,7 +368,8 @@ void PresetBrowser::paint (juce::Graphics& g)
     auto d = detail.reduced (24);
     g.setColour (t.muted);
     g.setFont (fonts::barlow (12.0f));
-    g.drawText (p->type + ", " + sourceLabel (p->source).toLowerCase(), d.removeFromTop (16), juce::Justification::centredLeft, false);
+    g.drawText (p->type + ", " + sourceLabel (p->source).toLowerCase() + (p->author.isNotEmpty() ? ", by " + p->author : juce::String()),
+                d.removeFromTop (16), juce::Justification::centredLeft, true);
     d.removeFromTop (14);
     g.setColour (t.ink);
     g.setFont (fonts::barlow (24.0f, fonts::Weight::Medium));
@@ -434,6 +463,12 @@ void PresetBrowser::paint (juce::Graphics& g)
 void PresetBrowser::mouseUp (const juce::MouseEvent& e)
 {
     const auto pos = e.getPosition();
+    if (favArea.contains (pos))
+    {
+        filter.favouritesOnly = ! filter.favouritesOnly;
+        refreshList();
+        return;
+    }
     for (const auto& it : items)
         if (it.area.contains (pos))
         {
@@ -461,7 +496,7 @@ void PresetBrowser::mouseUp (const juce::MouseEvent& e)
 
 void PresetBrowser::mouseMove (const juce::MouseEvent& e)
 {
-    bool link = explainArea.contains (e.getPosition());
+    bool link = explainArea.contains (e.getPosition()) || favArea.contains (e.getPosition());
     for (const auto& it : items)
         link = link || it.area.contains (e.getPosition());
     setMouseCursor (link ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
@@ -503,6 +538,16 @@ void PresetBrowser::loadSelected (bool ask)
         ctx.closeOverlay();
     if (ask && ctx.askClaude)
         ctx.askClaude ("Starting from " + name + ": ", false);
+}
+
+void PresetBrowser::drawStar (juce::Graphics& g, juce::Rectangle<float> area, bool filled)
+{
+    juce::Path star;
+    star.addStar (area.getCentre(), 5, area.getWidth() * 0.22f, area.getWidth() * 0.5f, 0.0f);
+    if (filled)
+        g.fillPath (star);
+    else
+        g.strokePath (star, juce::PathStrokeType (1.0f, juce::PathStrokeType::mitered));
 }
 
 void PresetBrowser::requestPreview()

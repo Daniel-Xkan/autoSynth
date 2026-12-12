@@ -75,6 +75,7 @@ target_sources(AutoSynth PRIVATE
     source/ui/PresetBrowser.cpp
     source/ui/SettingsPanel.cpp
     source/ui/KeysPanel.cpp
+    source/ui/OutputScope.cpp
     source/ui/EditorRoot.cpp)
 
 # Embedded resources: Barlow (the only typeface in the UI, OFL) and the factory presets.
