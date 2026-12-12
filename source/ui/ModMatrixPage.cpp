@@ -61,6 +61,15 @@ public:
             g.setFont (fonts::barlow (14.0f, fonts::Weight::Medium));
             g.setColour (live ? t.blue : t.muted);
             g.drawText (r.source, cols.src, y, cols.dst - cols.src - 8, kRowH, juce::Justification::centredLeft, true);
+            if (r.bipolar)
+            {
+                // Bipolar: a 0..1 source centred to -1..1.
+                const float w = textWidth (fonts::barlow (14.0f, fonts::Weight::Medium), r.source);
+                g.setColour (t.muted);
+                g.setFont (fonts::barlow (13.0f));
+                g.drawText (juce::String::charToString ((juce::juce_wchar) 0x00B1), (int) (cols.src + w + 4), y, 16, kRowH,
+                            juce::Justification::centredLeft, false);
+            }
             g.setFont (fonts::barlow (14.0f));
             g.setColour (t.ink);
             g.drawText (fullLabel (ctx.specs[(size_t) r.destParam]), cols.dst, y, cols.amt - cols.dst - 8, kRowH, juce::Justification::centredLeft,
@@ -79,9 +88,32 @@ public:
             g.setColour (t.ink);
             g.drawText (percent (r.amount), (int) bar.getRight() + 12, y, 60, kRowH, juce::Justification::centredLeft, false);
 
-            g.setColour (t.muted);
-            g.drawText (juce::String::charToString ((juce::juce_wchar) 0x2014), cols.via, y, 100, kRowH, juce::Justification::centredLeft, false);
-            g.drawText ("Linear", cols.curve, y, 90, kRowH, juce::Justification::centredLeft, false);
+            g.setFont (fonts::barlow (14.0f));
+            const bool scaled = r.scaledBy != "None";
+            g.setColour (scaled ? t.blue : t.muted);
+            g.drawText (scaled ? r.scaledBy : juce::String::charToString ((juce::juce_wchar) 0x2014), cols.via, y, cols.curve - cols.via - 8,
+                        kRowH, juce::Justification::centredLeft, true);
+
+            // Curve: a small drawing of the bend, then its value.
+            const auto box = juce::Rectangle<float> ((float) cols.curve, (float) y + kRowH * 0.5f - 7.0f, 16.0f, 14.0f);
+            juce::Path cp;
+            const float e = std::exp2 (3.0f * juce::jlimit (-1.0f, 1.0f, r.curve));
+            for (int k = 0; k <= 12; ++k)
+            {
+                const float u = (float) k / 12.0f;
+                const auto q = juce::Point<float> (box.getX() + u * box.getWidth(), box.getBottom() - std::pow (u, e) * box.getHeight());
+                if (k == 0)
+                    cp.startNewSubPath (q);
+                else
+                    cp.lineTo (q);
+            }
+            g.setColour (t.rule);
+            g.drawRect (box, 1.0f);
+            g.setColour (t.ink);
+            g.strokePath (cp, juce::PathStrokeType (1.2f));
+            g.setColour (std::abs (r.curve) < 1.0e-3f ? t.muted : t.ink);
+            g.drawText (std::abs (r.curve) < 1.0e-3f ? juce::String ("Linear") : percent (r.curve), cols.curve + 24, y, cols.on - cols.curve - 28,
+                        kRowH, juce::Justification::centredLeft, false);
 
             const auto sq = juce::Rectangle<float> ((float) cols.on, (float) y + kRowH * 0.5f - 6.0f, 12.0f, 12.0f);
             g.setColour (live ? t.ink : juce::Colours::transparentBlack);
@@ -112,15 +144,19 @@ public:
         {
             juce::PopupMenu m;
             m.addItem (1, "Invert");
+            m.addItem (3, "Bipolar", true, r.bipolar);
             m.addItem (2, "Remove route");
             const int slot = r.slot;
             const float amount = r.amount;
             juce::Component::SafePointer<Table> safe (this);
-            m.showMenuAsync (juce::PopupMenu::Options(), [safe, slot, amount] (int res)
+            const bool bipolar = r.bipolar;
+            m.showMenuAsync (juce::PopupMenu::Options(), [safe, slot, amount, bipolar] (int res)
             {
                 if (safe == nullptr || res == 0)
                     return;
-                safe->ctx.applyChanges (res == 1 ? safe->ctx.routes.setAmount (slot, -amount) : safe->ctx.routes.remove (slot));
+                const auto& routes = safe->ctx.routes;
+                safe->ctx.applyChanges (res == 1 ? routes.setAmount (slot, -amount)
+                                                 : (res == 3 ? routes.setBipolar (slot, ! bipolar) : routes.remove (slot)));
                 safe->update();
             });
             return;
@@ -206,6 +242,44 @@ public:
                     safe->ctx.applyChanges (safe->ctx.routes.setDestination (slot, res - 1));
                     safe->update();
                 }
+            });
+        }
+        else if (x >= cols.via && x < cols.curve)
+        {
+            // Scaled by: a second source that multiplies the amount.
+            juce::PopupMenu m;
+            const auto srcs = ctx.routes.sources();
+            m.addItem (1, "None", true, r.scaledBy == "None");
+            m.addSeparator();
+            for (int i = 0; i < srcs.size(); ++i)
+                m.addItem (i + 2, srcs[i], true, srcs[i] == r.scaledBy);
+            m.showMenuAsync (juce::PopupMenu::Options(), [safe, srcs, slot = r.slot] (int res)
+            {
+                if (safe != nullptr && res > 0)
+                {
+                    safe->ctx.applyChanges (safe->ctx.routes.setScaledBy (slot, res == 1 ? juce::String ("None") : srcs[res - 2]));
+                    safe->update();
+                }
+            });
+        }
+        else if (x >= cols.curve && x < cols.on - 6)
+        {
+            juce::PopupMenu m;
+            const std::pair<float, const char*> curves[] = { { 0.0f, "Linear" },          { 0.25f, "+25%, rises late" },
+                                                             { 0.5f, "+50%" },            { 1.0f, "+100%, very late" },
+                                                             { -0.25f, "-25%, rises early" }, { -0.5f, "-50%" },
+                                                             { -1.0f, "-100%, very early" } };
+            for (int i = 0; i < (int) std::size (curves); ++i)
+                m.addItem (i + 1, curves[i].second, true, std::abs (r.curve - curves[i].first) < 1.0e-3f);
+            m.addSeparator();
+            m.addItem (100, "Bipolar source", true, r.bipolar);
+            m.showMenuAsync (juce::PopupMenu::Options(), [safe, slot = r.slot, bipolar = r.bipolar, curves] (int res)
+            {
+                if (safe == nullptr || res == 0)
+                    return;
+                safe->ctx.applyChanges (res == 100 ? safe->ctx.routes.setBipolar (slot, ! bipolar)
+                                                   : safe->ctx.routes.setCurve (slot, curves[res - 1].first));
+                safe->update();
             });
         }
         else if (x >= cols.on - 6 && x < cols.on + 24)

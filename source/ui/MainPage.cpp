@@ -270,7 +270,7 @@ public:
         r = layoutHeader (r);
         wave.setBounds (r.removeFromTop (86));
         r.removeFromTop (kGap);
-        layoutGrid (r, 4, 6);
+        layoutGrid (r, 5, 6);
     }
 
     void refresh()
@@ -330,7 +330,7 @@ public:
     {
         auto r = getLocalBounds().reduced (kPadSide, 0).withTrimmedTop (kPadTop).withTrimmedBottom (kPadBottom);
         r = layoutHeader (r);
-        curve.setBounds (r.removeFromTop (52));
+        curve.setBounds (r.removeFromTop (juce::jmax (52, r.getHeight() - kGap - Knob::cellHeight)));
         r.removeFromTop (kGap);
         layoutGrid (r, 5, 0);
     }
@@ -385,7 +385,7 @@ public:
         for (int i = 0; i < chips.size(); ++i)
             chips[i]->setBounds ((int) std::round (strip.getX() + i * w), strip.getY(), (int) std::round (w), strip.getHeight());
         r.removeFromTop (kGap);
-        graphArea = r.removeFromTop (52);
+        graphArea = r.removeFromTop (juce::jmax (40, r.getHeight() - kGap - 2 * Knob::cellHeight));
         r.removeFromTop (kGap);
         const int columns = 5;
         const float colW = (float) r.getWidth() / columns;
@@ -416,41 +416,82 @@ public:
         };
         if (sec.prefix.startsWith ("env"))
         {
+            // DAHDSR: segment widths follow the knob positions; sloped segments drawn with their curves.
             g.setColour (t.rule);
             g.fillRect (juce::Rectangle<float> (pt (0, 52.5f), pt (300, 53.5f)));
-            const float a = 6.0f + val ("attack", true) * 90.0f, d = 6.0f + val ("decay", true) * 60.0f;
-            const float s = val ("sustain", false), rel = 10.0f + val ("release", true) * 110.0f;
-            const float sy0 = 52.0f - 46.0f * s, sw = 60.0f;
+            const float base = val ("curve", false);
+            auto stageCurve = [&] (const char* id) { return juce::jlimit (-1.0f, 1.0f, base + val (id, false)); };
+            const float del = val ("delay", true) * 40.0f, a = 6.0f + val ("attack", true) * 80.0f, h = val ("hold", true) * 40.0f;
+            const float d = 6.0f + val ("decay", true) * 60.0f, s = val ("sustain", false), rel = 10.0f + val ("release", true) * 100.0f;
+            const float sw = 40.0f, total = del + a + h + d + sw + rel, k = total > 300.0f ? 300.0f / total : 1.0f;
+            const float sy0 = 52.0f - 46.0f * s;
+            auto segment = [&] (float x0, float w, float y0, float y1, float c, bool rising)
+            {
+                for (int i = 1; i <= 16; ++i)
+                {
+                    const float u = (float) i / 16.0f;
+                    const float shaped = dsp::shapeCurve (u, c);
+                    const float y = rising ? y0 + (y1 - y0) * shaped : y1 + (y0 - y1) * (1.0f - shaped);
+                    p.lineTo (pt ((x0 + w * u) * k, y));
+                }
+            };
             p.startNewSubPath (pt (0, 52));
-            p.lineTo (pt (a, 6));
-            p.lineTo (pt (a + d, sy0));
-            p.lineTo (pt (a + d + sw, sy0));
-            p.lineTo (pt (juce::jmin (300.0f, a + d + sw + rel), 52));
+            float x = del;
+            p.lineTo (pt (x * k, 52));
+            segment (x, a, 52.0f, 6.0f, stageCurve ("attack_curve"), true);
+            x += a + h;
+            p.lineTo (pt (x * k, 6));
+            segment (x, d, 6.0f, sy0, stageCurve ("decay_curve"), false);
+            x += d + sw;
+            p.lineTo (pt (x * k, sy0));
+            segment (x, rel, sy0, 52.0f, stageCurve ("release_curve"), false);
         }
         else
         {
             g.setColour (t.rule);
             g.fillRect (juce::Rectangle<float> (pt (0, 28), pt (300, 29)));
             const int shape = (int) std::lround (val ("shape", false));
+            const int mode = (int) std::lround (val ("mode", false));
+            const float start = val ("phase", false), delay = val ("delay", true) * 0.6f;
             juce::Random rnd (7);
             float held = 0.0f;
+            // Two cycles across the graph; the trigger mode decides where the phase goes.
+            auto phaseAt = [&] (float tc)
+            {
+                const float u = tc - delay;
+                const float from = dsp::LfoState::startPhaseFor (mode, start);
+                if (u < 0.0f)
+                    return from;
+                switch (mode)
+                {
+                    case dsp::kLfoOneShot: return juce::jmin (1.0f, from + u);
+                    case dsp::kLfoSustain: return u < 1.0f ? juce::jmin (start, u) : juce::jmin (1.0f, start + (u - 1.0f));
+                    case dsp::kLfoLoop:
+                        if (u < 1.0f || start > 0.999f)
+                            return juce::jmin (1.0f, u);
+                        return start + std::fmod (u - 1.0f, 1.0f - start);
+                    default: return std::fmod (from + u, 1.0f);
+                }
+            };
             for (int i = 0; i <= 150; ++i)
             {
-                const float x = (float) i / 150.0f, ph = std::fmod (x * 2.0f, 1.0f);
+                const float x = (float) i / 150.0f, ph = phaseAt (x * 2.0f);
                 float y = 0.0f;
                 switch (shape)
                 {
-                    case 0: y = std::sin (ph * juce::MathConstants<float>::twoPi); break;
-                    case 1: y = ph < 0.5f ? 4.0f * ph - 1.0f : 3.0f - 4.0f * ph; break;
-                    case 2: y = 2.0f * ph - 1.0f; break;
-                    case 3: y = 1.0f - 2.0f * ph; break;
-                    case 4: y = ph < 0.5f ? 1.0f : -1.0f; break;
                     case 5:
                         if (i % 19 == 0)
                             held = rnd.nextFloat() * 2.0f - 1.0f;
                         y = held;
                         break;
-                    default: y = std::sin (x * 9.0f) * 0.6f + std::sin (x * 23.0f + 1.0f) * 0.3f; break;
+                    case 6: y = std::sin (x * 9.0f) * 0.6f + std::sin (x * 23.0f + 1.0f) * 0.3f; break;
+                    default:
+                    {
+                        dsp::LfoState st;
+                        st.phase = ph;
+                        y = st.value (shape);
+                        break;
+                    }
                 }
                 const auto q = pt (x * 300.0f, 28.0f - y * 22.0f);
                 if (i == 0)
@@ -577,8 +618,10 @@ public:
         auto knobs = r.removeFromTop (Knob::cellHeight);
         legendArea = knobs.removeFromRight (210);
         nameArea = knobs.removeFromLeft (70);
+        // One row while it fits, then further rows below (an effect with many settings, e.g. the EQ).
+        const int perRow = juce::jmax (1, knobs.getWidth() / 64);
         for (int i = 0; i < cells.size(); ++i)
-            cells[i]->setBounds (knobs.getX() + i * 64, knobs.getY(), 64, Knob::cellHeight);
+            cells[i]->setBounds (knobs.getX() + (i % perRow) * 64, knobs.getY() + (i / perRow) * (Knob::cellHeight + 6), 64, Knob::cellHeight);
     }
 
     juce::String modLinkText() const
@@ -752,7 +795,8 @@ void MainPage::selectEffect (int i)
 void MainPage::resized()
 {
     auto r = getLocalBounds();
-    // Band heights from the mockup: oscillators 292, filters and modulation 182, effects the rest.
+    // Band heights: oscillators 292 (mockup); filters and modulation 258 (the mockup's 182 plus a
+    // second row of envelope / LFO knobs for delay, hold, curves, trigger mode); effects the rest.
     auto b1 = r.removeFromTop (292);
     band1 = b1.getBottom();
     auto subArea = b1.removeFromRight (112);
@@ -761,7 +805,7 @@ void MainPage::resized()
     for (int i = 0; i < oscs.size(); ++i)
         oscs[i]->setBounds ((int) std::round (b1.getX() + i * ow), b1.getY(), (int) std::round (ow), b1.getHeight());
 
-    auto b2 = r.removeFromTop (182);
+    auto b2 = r.removeFromTop (258);
     band2 = b2.getBottom();
     mod->setBounds (b2.removeFromRight (340));
     const float fw = (float) b2.getWidth() / (float) juce::jmax (1, filters.size());

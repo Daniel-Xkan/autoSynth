@@ -133,11 +133,14 @@ TEST_CASE ("every parameter has a control on the main page, header, mod matrix o
     CHECK (layout.envelopes.size() == (size_t) kNumEnvelopes);
     CHECK (layout.lfos.size() == (size_t) kNumLfos);
     CHECK (layout.effects.size() == 7);
-    CHECK (layout.oscillators[0].slots.size() == 8);  // Position, Warp, Level, Pan, Unison, Detune, Spread, Semi
+    CHECK (layout.oscillators[0].slots.size() == 10);  // Position, Warp, Level, Pan, Semi; Unison, Detune, Spread, Stack, Frames
     CHECK (layout.oscillators[0].slots[0].label == "Position");
     CHECK (layout.subNoise.slots.size() == 3);
     CHECK (layout.filters[0].slots.size() == 5);
-    CHECK (layout.modMatrix.size() == (size_t) kNumModSlots * 3);
+    CHECK (layout.modMatrix.size() == (size_t) kNumModSlots * 6);  // source, destination, amount, scaled by, curve, bipolar
+    CHECK (layout.envelopes[0].slots.size() == 10);  // ADSR + Velocity; Delay, Hold, A/D/R curves
+    CHECK (layout.lfos[0].slots.size() == 8);        // Rate, Shape, Sync, Phase, Fade; Trigger, Delay, Smooth
+    CHECK (layout.voiceSettings.size() == 7);        // header pop-over
     CHECK (layout.effects[0].title == "Distortion");
     CHECK (layout.effects[4].title == "Reverb");
 }
@@ -175,7 +178,7 @@ TEST_CASE ("missing template ids are skipped, not invented", "[ui][layout]")
         if (s.id != "osc1_warp_amount" && s.id != "reverb_width")
             specs.push_back (s);
     const auto layout = buildMainLayout (specs);
-    CHECK (layout.oscillators[0].slots.size() == 7);
+    CHECK (layout.oscillators[0].slots.size() == 9);
     for (const auto& s : layout.oscillators[0].slots)
         CHECK (s.label != "Warp");
     CHECK (covered (layout, specs).size() == specs.size());

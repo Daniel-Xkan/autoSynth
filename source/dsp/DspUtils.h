@@ -124,6 +124,35 @@ struct Biquad
         const float c = std::cos (w), al = std::sin (w) / (2.0f * std::max (q, 0.05f));
         setNormalised (1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
     }
+
+    // Second-order low-pass / high-pass / notch (RBJ Audio EQ Cookbook).
+    void lowPass (float fs, float f, float q) noexcept
+    {
+        const float w = kTwoPi * std::min (f, fs * 0.49f) / fs, c = std::cos (w), al = std::sin (w) / (2.0f * std::max (q, 0.05f));
+        setNormalised ((1 - c) * 0.5f, 1 - c, (1 - c) * 0.5f, 1 + al, -2 * c, 1 - al);
+    }
+
+    void highPass (float fs, float f, float q) noexcept
+    {
+        const float w = kTwoPi * std::min (f, fs * 0.49f) / fs, c = std::cos (w), al = std::sin (w) / (2.0f * std::max (q, 0.05f));
+        setNormalised ((1 + c) * 0.5f, -(1 + c), (1 + c) * 0.5f, 1 + al, -2 * c, 1 - al);
+    }
+
+    void notch (float fs, float f, float q) noexcept
+    {
+        const float w = kTwoPi * std::min (f, fs * 0.49f) / fs, c = std::cos (w), al = std::sin (w) / (2.0f * std::max (q, 0.05f));
+        setNormalised (1, -2 * c, 1, 1 + al, -2 * c, 1 - al);
+    }
+
+    // Magnitude response at frequency f (for tests and displays).
+    float magnitude (float fs, float f) const noexcept
+    {
+        const double w = 2.0 * 3.141592653589793 * f / fs;
+        const double cr1 = std::cos (w), ci1 = -std::sin (w), cr2 = std::cos (2 * w), ci2 = -std::sin (2 * w);
+        const double nr = b0 + b1 * cr1 + b2 * cr2, ni = b1 * ci1 + b2 * ci2;
+        const double dr = 1 + a1 * cr1 + a2 * cr2, di = a1 * ci1 + a2 * ci2;
+        return (float) std::sqrt ((nr * nr + ni * ni) / (dr * dr + di * di));
+    }
 };
 
 //==============================================================================
@@ -184,20 +213,22 @@ inline float shapeCurve (float x, float c) noexcept
     return (1.0f - std::exp (-k * x)) / (1.0f - std::exp (-k));
 }
 
+// Delay, attack, hold, decay, sustain, release (DAHDSR), each sloped segment with its own curve.
 class Envelope
 {
 public:
-    enum class Stage { Idle, Attack, Decay, Sustain, Release };
+    enum class Stage { Idle, Delay, Attack, Hold, Decay, Sustain, Release };
 
     struct Settings
     {
-        float attack = 0.01f, decay = 0.3f, sustain = 0.8f, release = 0.3f, curve = 0.0f;
+        float delay = 0.0f, attack = 0.01f, hold = 0.0f, decay = 0.3f, sustain = 0.8f, release = 0.3f;
+        float attackCurve = 0.0f, decayCurve = 0.0f, releaseCurve = 0.0f;
     };
 
     void setSampleRate (float sr) noexcept { sampleRate = sr; }
     void noteOn() noexcept
     {
-        stage = Stage::Attack;
+        stage = Stage::Delay;
         startLevel = level;
         x = 0.0f;
     }
@@ -221,21 +252,48 @@ public:
 
     inline float next (const Settings& s) noexcept
     {
+        // Stages are tested in order so a zero-length delay or hold costs no extra sample.
+        if (stage == Stage::Idle)
+        {
+            level = 0.0f;
+            return level;
+        }
+        if (stage == Stage::Delay)
+        {
+            if (s.delay > 0.0f)
+            {
+                x += 1.0f / (s.delay * sampleRate);
+                if (x < 1.0f)
+                {
+                    level = startLevel;
+                    return level;
+                }
+            }
+            stage = Stage::Attack;
+            startLevel = level;
+            x = 0.0f;
+        }
         switch (stage)
         {
-            case Stage::Idle:
-                level = 0.0f;
-                break;
             case Stage::Attack:
                 x += s.attack > 0.0f ? 1.0f / (s.attack * sampleRate) : 1.0f;
                 if (x >= 1.0f)
                 {
                     level = 1.0f;
-                    stage = Stage::Decay;
+                    stage = s.hold > 0.0f ? Stage::Hold : Stage::Decay;
                     x = 0.0f;
                 }
                 else
-                    level = startLevel + (1.0f - startLevel) * shapeCurve (x, s.curve);
+                    level = startLevel + (1.0f - startLevel) * shapeCurve (x, s.attackCurve);
+                break;
+            case Stage::Hold:
+                level = 1.0f;
+                x += s.hold > 0.0f ? 1.0f / (s.hold * sampleRate) : 1.0f;
+                if (x >= 1.0f)
+                {
+                    stage = Stage::Decay;
+                    x = 0.0f;
+                }
                 break;
             case Stage::Decay:
                 x += s.decay > 0.0f ? 1.0f / (s.decay * sampleRate) : 1.0f;
@@ -245,7 +303,7 @@ public:
                     stage = Stage::Sustain;
                 }
                 else
-                    level = 1.0f - (1.0f - s.sustain) * shapeCurve (x, s.curve);
+                    level = 1.0f - (1.0f - s.sustain) * shapeCurve (x, s.decayCurve);
                 break;
             case Stage::Sustain:
                 level = s.sustain;  // follows sustain changes smoothly (sustain is smoothed upstream)
@@ -258,7 +316,10 @@ public:
                     stage = Stage::Idle;
                 }
                 else
-                    level = startLevel * (1.0f - shapeCurve (x, s.curve));
+                    level = startLevel * (1.0f - shapeCurve (x, s.releaseCurve));
+                break;
+            case Stage::Idle:
+            case Stage::Delay:
                 break;
         }
         return level;
@@ -272,10 +333,22 @@ private:
 
 //==============================================================================
 // LFO waveform state (phase plus random state for S&H / smooth random).
+// Trigger modes (lfoN_mode).
+enum LfoMode
+{
+    kLfoFree = 0,
+    kLfoRetrigger = 1,
+    kLfoOneShot = 2,  // start phase -> end of the cycle, then holds
+    kLfoSustain = 3,  // 0 -> start phase, holds while the key is down, then -> end and holds
+    kLfoLoop = 4      // 0 -> end once, then loops start phase -> end
+};
+
 struct LfoState
 {
     float phase = 0.0f;
     float held = 0.0f, prevHeld = 0.0f;
+    float smoothed = 0.0f;
+    bool primed = false;  // smoothed holds a value
     Random rng;
 
     void reset (float startPhase, uint32_t seed) noexcept
@@ -284,6 +357,65 @@ struct LfoState
         rng.seed (seed);
         held = rng.bipolar();
         prevHeld = rng.bipolar();
+        primed = false;
+    }
+
+    // Phase a note starts from in each trigger mode (Sustain and Loop start at the beginning of the cycle).
+    static float startPhaseFor (int mode, float startPhase) noexcept
+    {
+        return mode == kLfoSustain || mode == kLfoLoop ? 0.0f : startPhase;
+    }
+
+    // Advance by `cycles` in the given trigger mode and return the shape value (-1..1).
+    // `point` is the start phase (Sustain: hold point, Loop: loop start); keyDown matters for Sustain.
+    float advanceMode (int shape, float cycles, int mode, float point, bool keyDown) noexcept
+    {
+        switch (mode)
+        {
+            case kLfoOneShot:
+                phase = std::min (1.0f, phase + cycles);
+                break;
+            case kLfoSustain:
+                if (keyDown)
+                {
+                    if (phase < point)
+                        phase = std::min (point, phase + cycles);
+                }
+                else
+                    phase = std::min (1.0f, phase + cycles);
+                break;
+            case kLfoLoop:
+                phase += cycles;
+                if (phase >= 1.0f)
+                {
+                    const float loopLength = 1.0f - clamp01 (point);
+                    if (loopLength < 1.0e-4f)
+                        phase = 1.0f;
+                    else
+                    {
+                        phase = clamp01 (point) + std::fmod (phase - 1.0f, loopLength);
+                        prevHeld = held;
+                        held = rng.bipolar();
+                    }
+                }
+                break;
+            default:
+                return advance (shape, cycles);
+        }
+        return value (shape);
+    }
+
+    // One-pole smoothing of the output; coef = 1 - exp(-dt / smoothTime), 1 = off.
+    float smooth (float v, float coef) noexcept
+    {
+        if (! primed || coef >= 1.0f)
+        {
+            primed = true;
+            smoothed = v;
+        }
+        else
+            smoothed += (v - smoothed) * coef;
+        return smoothed;
     }
 
     // Advance by `cycles` and return the shape value (-1..1).
@@ -319,5 +451,54 @@ struct LfoState
         }
     }
 };
+
+//==============================================================================
+// Unison stack styles (oscN_unison_stack): the interval in semitones of unison voice u of U
+// (voices ordered by their detune position). `centre` marks the centre voice(s).
+inline float unisonStackSemitones (int style, int u, int U, bool centre) noexcept
+{
+    if (U < 2)
+        return 0.0f;
+    static constexpr float octave[] = { 0, 12 }, twoOctaves[] = { 0, 12, 24 }, power[] = { 0, 7 }, power2[] = { 0, 7, 12, 19 },
+                           major[] = { 0, 4, 7 }, minor[] = { 0, 3, 7 };
+    auto pick = [u] (const float* pattern, int size) { return pattern[u % size]; };
+    switch (style)
+    {
+        case 1: return pick (octave, 2);
+        case 2: return pick (twoOctaves, 3);
+        case 3: return pick (power, 2);
+        case 4: return pick (power2, 4);
+        case 5: return pick (major, 3);
+        case 6: return pick (minor, 3);
+        case 7: return 12.0f * std::log2 ((float) (u + 1));
+        case 8: return 12.0f * std::log2 ((float) (2 * u + 1));
+        case 9: return centre ? -12.0f : 0.0f;
+        case 10: return centre ? -24.0f : 0.0f;
+        default: return 0.0f;
+    }
+}
+
+// Detune position of unison voice u of U (-1..1), reshaped by the detune power (-1..1):
+// positive pushes voices outwards, negative gathers them near the centre.
+inline float unisonDetunePosition (int u, int U, float power) noexcept
+{
+    if (U < 2)
+        return 0.0f;
+    const float d = 2.0f * (float) u / (float) (U - 1) - 1.0f;
+    if (std::abs (power) < 1.0e-4f)
+        return d;
+    const float e = std::exp2 (-2.0f * std::clamp (power, -1.0f, 1.0f));
+    return std::copysign (std::pow (std::abs (d), e), d);
+}
+
+// Mod matrix curve: a power curve on the size of the source value. exponent = 2^(3 * curve),
+// so curve 0 is straight, +1 is x^8 (late rise) and -1 is x^(1/8) (early rise).
+inline float modCurveExponent (float curve) noexcept { return std::exp2 (3.0f * std::clamp (curve, -1.0f, 1.0f)); }
+inline float applyModCurve (float x, float exponent) noexcept
+{
+    if (exponent == 1.0f || x == 0.0f)
+        return x;
+    return std::copysign (std::pow (std::min (1.0f, std::abs (x)), exponent), x);
+}
 
 } // namespace autosynth::dsp

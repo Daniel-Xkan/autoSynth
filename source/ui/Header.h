@@ -46,11 +46,14 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void update();
+    // The voice settings pop-over (voice mode, polyphony, priority, glide); also used by the snapshot tool.
+    void openVoiceSettings();
 
     std::function<void()> onSave;
 
 private:
     struct MasterBar;
+    juce::Rectangle<int> voiceArea() const;
     UiContext& ctx;
     IconButton prev, next, undo, redo;
     std::unique_ptr<juce::TextButton> save, theme, a, b;

@@ -232,13 +232,13 @@ TEST_CASE ("modulation tools manage the mod matrix", "[ai][tools]")
     CHECK (tb.removeModulation (parse (R"({"slot":2})")).isError);  // already empty
     CHECK (tb.removeModulation (parse (R"({"slot":40})")).isError);
 
-    // All 16 slots used -> clear error.
+    // All slots used -> clear error.
     for (int i = 0; i < kNumModSlots; ++i)
         tb.addModulation (parse (juce::String (R"({"source":"Macro 1","destination":"%D","amount":0.1})")
                                      .replace ("%D", juce::String (choices::modDestinations()[(size_t) i + 1]))));
     const auto full = tb.addModulation (parse (R"({"source":"Macro 2","destination":"osc1_level","amount":0.1})"));
     CHECK (full.isError);
-    CHECK (full.result.contains ("16"));
+    CHECK (full.result.contains (juce::String (kNumModSlots)));
 }
 
 TEST_CASE ("load_wavetable, load_preset and get_patch", "[ai][tools]")
