@@ -1,0 +1,79 @@
+#pragma once
+
+#include "engine/SynthEngine.h"
+#include "preset/Preset.h"
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include <array>
+#include <atomic>
+#include <vector>
+
+namespace autosynth
+{
+
+class AutoSynthProcessor : public juce::AudioProcessor
+{
+public:
+    AutoSynthProcessor();
+    ~AutoSynthProcessor() override = default;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "AutoSynth"; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 2.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return "Default"; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    //==============================================================================
+    // Presets (message thread). Values are keyed by parameter id; see Preset.h.
+    preset::Preset getCurrentPreset() const;
+    juce::String getPresetJson() const;
+    preset::LoadReport loadPresetJson (const juce::String& json);
+    void applyPreset (const preset::Preset& p);
+    bool savePresetToFile (const juce::File& file) const;
+    preset::LoadReport loadPresetFromFile (const juce::File& file);
+
+    // Plain value of a parameter by id (message thread / tests).
+    float getParameterValue (const juce::String& id) const;
+    void setParameterValue (const juce::String& id, float plainValue);
+
+    // MIDI from the on-screen keyboard / test-note button (message thread -> audio thread, lock-free).
+    void pushUiMidi (const juce::MidiMessage& m) noexcept;
+
+    juce::AudioProcessorValueTreeState& getState() noexcept { return apvts; }
+    juce::String presetName { "Init" };
+
+private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+
+    juce::AudioProcessorValueTreeState apvts;
+    std::vector<std::atomic<float>*> rawValues;
+    std::vector<juce::RangedAudioParameter*> params;
+    SynthEngine engine;
+
+    static constexpr int kUiFifoSize = 256;
+    juce::AbstractFifo uiFifo { kUiFifoSize };
+    std::array<uint32_t, kUiFifoSize> uiEvents {};
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AutoSynthProcessor)
+};
+
+} // namespace autosynth

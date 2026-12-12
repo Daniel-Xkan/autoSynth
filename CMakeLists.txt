@@ -1,0 +1,94 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(AutoSynth VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(AUTOSYNTH_BUILD_TESTS "Build the AutoSynth unit tests" ON)
+
+include(FetchContent)
+set(FETCHCONTENT_QUIET OFF)
+
+# JUCE: pinned release, fetched at configure time (no submodule needed).
+FetchContent_Declare(JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG 8.0.15
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(JUCE)
+
+juce_add_plugin(AutoSynth
+    COMPANY_NAME "autoSynth"
+    PLUGIN_MANUFACTURER_CODE Atsy
+    PLUGIN_CODE Asy1
+    FORMATS VST3 AU Standalone
+    PRODUCT_NAME "AutoSynth"
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_CATEGORIES Instrument Synth
+    AU_MAIN_TYPE kAudioUnitType_MusicDevice
+    MICROPHONE_PERMISSION_ENABLED FALSE)
+
+target_sources(AutoSynth PRIVATE
+    source/params/ParamSpec.cpp
+    source/params/ParameterList.cpp
+    source/dsp/Wavetable.cpp
+    source/engine/SynthEngine.cpp
+    source/engine/Voice.cpp
+    source/effects/EffectsChain.cpp
+    source/preset/Preset.cpp
+    source/plugin/PluginProcessor.cpp
+    source/plugin/PluginEditor.cpp)
+
+target_include_directories(AutoSynth PUBLIC source)
+
+target_compile_definitions(AutoSynth PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+target_link_libraries(AutoSynth
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+
+# Writes the machine-readable parameter list (params/parameters.json).
+# Helper for executables that reuse the plugin's shared code (tools and tests).
+function(autosynth_link_shared_code target)
+    target_link_libraries(${target} PRIVATE AutoSynth)
+    target_include_directories(${target} PRIVATE
+        $<TARGET_PROPERTY:AutoSynth,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(${target} PRIVATE
+        $<TARGET_PROPERTY:AutoSynth,COMPILE_DEFINITIONS>)
+endfunction()
+
+add_executable(AutoSynthParamExport tools/export_params.cpp)
+autosynth_link_shared_code(AutoSynthParamExport)
+
+add_executable(AutoSynthRender tools/render_preset.cpp)
+autosynth_link_shared_code(AutoSynthRender)
+set_target_properties(AutoSynthRender PROPERTIES OUTPUT_NAME autosynth_render)
+set_target_properties(AutoSynthParamExport PROPERTIES OUTPUT_NAME autosynth_param_export)
+
+add_custom_target(export_params
+    COMMAND AutoSynthParamExport ${CMAKE_SOURCE_DIR}/params/parameters.json
+    DEPENDS AutoSynthParamExport
+    COMMENT "Writing params/parameters.json from the parameter list")
+
+if(AUTOSYNTH_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

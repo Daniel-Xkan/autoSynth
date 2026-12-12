@@ -1,0 +1,217 @@
+#include "plugin/PluginProcessor.h"
+
+#include "plugin/PluginEditor.h"
+
+namespace autosynth
+{
+
+juce::AudioProcessorValueTreeState::ParameterLayout AutoSynthProcessor::createLayout()
+{
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    std::vector<std::unique_ptr<juce::AudioProcessorParameterGroup>> groups;
+    std::vector<std::string> groupNames;
+
+    auto groupFor = [&] (const std::string& name) -> juce::AudioProcessorParameterGroup&
+    {
+        for (size_t i = 0; i < groupNames.size(); ++i)
+            if (groupNames[i] == name)
+                return *groups[i];
+        groupNames.push_back (name);
+        auto id = juce::String (name).toLowerCase().replaceCharacter (' ', '_');
+        groups.push_back (std::make_unique<juce::AudioProcessorParameterGroup> (id, name, "|"));
+        return *groups.back();
+    };
+
+    for (const auto& s : parameterList())
+    {
+        const juce::ParameterID pid { s.id, 1 };
+        std::unique_ptr<juce::RangedAudioParameter> p;
+        switch (s.type)
+        {
+            case ParamType::Float:
+            {
+                juce::NormalisableRange<float> range (s.min, s.max, s.step, s.skew);
+                p = std::make_unique<juce::AudioParameterFloat> (
+                    pid, s.name, range, s.defaultValue, juce::AudioParameterFloatAttributes().withLabel (s.unit));
+                break;
+            }
+            case ParamType::Int:
+                p = std::make_unique<juce::AudioParameterInt> (pid, s.name, (int) s.min, (int) s.max, (int) s.defaultValue,
+                                                               juce::AudioParameterIntAttributes().withLabel (s.unit));
+                break;
+            case ParamType::Bool:
+                p = std::make_unique<juce::AudioParameterBool> (pid, s.name, s.defaultValue > 0.5f);
+                break;
+            case ParamType::Choice:
+            {
+                juce::StringArray c;
+                for (const auto& text : s.choices)
+                    c.add (text);
+                p = std::make_unique<juce::AudioParameterChoice> (pid, s.name, c, (int) s.defaultValue);
+                break;
+            }
+        }
+        groupFor (s.group).addChild (std::move (p));
+    }
+
+    for (auto& g : groups)
+        layout.add (std::move (g));
+    return layout;
+}
+
+AutoSynthProcessor::AutoSynthProcessor()
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "AutoSynth", createLayout())
+{
+    for (const auto& s : parameterList())
+    {
+        rawValues.push_back (apvts.getRawParameterValue (s.id));
+        params.push_back (apvts.getParameter (s.id));
+        jassert (rawValues.back() != nullptr && params.back() != nullptr);
+    }
+}
+
+bool AutoSynthProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto out = layouts.getMainOutputChannelSet();
+    return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
+}
+
+void AutoSynthProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    for (size_t i = 0; i < rawValues.size(); ++i)
+        engine.setParameter ((int) i, rawValues[i]->load());
+    engine.prepare (sampleRate, samplesPerBlock);
+}
+
+void AutoSynthProcessor::pushUiMidi (const juce::MidiMessage& m) noexcept
+{
+    if (m.getRawDataSize() > 3)
+        return;
+    const auto* d = m.getRawData();
+    const uint32_t packed = (uint32_t) d[0] | ((uint32_t) (m.getRawDataSize() > 1 ? d[1] : 0) << 8)
+                          | ((uint32_t) (m.getRawDataSize() > 2 ? d[2] : 0) << 16);
+    const auto scope = uiFifo.write (1);
+    if (scope.blockSize1 > 0)
+        uiEvents[(size_t) scope.startIndex1] = packed;
+    else if (scope.blockSize2 > 0)
+        uiEvents[(size_t) scope.startIndex2] = packed;
+}
+
+void AutoSynthProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    for (size_t i = 0; i < rawValues.size(); ++i)
+        engine.setParameter ((int) i, rawValues[i]->load (std::memory_order_relaxed));
+
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+            if (auto bpm = pos->getBpm())
+                engine.setTempo (*bpm);
+
+    // On-screen keyboard / test note.
+    {
+        const auto scope = uiFifo.read (uiFifo.getNumReady());
+        auto handle = [this] (int start, int size)
+        {
+            for (int i = 0; i < size; ++i)
+            {
+                const uint32_t e = uiEvents[(size_t) (start + i)];
+                engine.handleMidiMessage (juce::MidiMessage ((int) (e & 0xff), (int) ((e >> 8) & 0xff), (int) ((e >> 16) & 0xff)));
+            }
+        };
+        handle (scope.startIndex1, scope.blockSize1);
+        handle (scope.startIndex2, scope.blockSize2);
+    }
+
+    engine.process (buffer, midi);
+}
+
+//==============================================================================
+preset::Preset AutoSynthProcessor::getCurrentPreset() const
+{
+    preset::Preset p;
+    p.name = presetName;
+    for (auto* v : rawValues)
+        p.values.push_back (v->load());
+    return p;
+}
+
+juce::String AutoSynthProcessor::getPresetJson() const
+{
+    return preset::toJson (getCurrentPreset());
+}
+
+void AutoSynthProcessor::applyPreset (const preset::Preset& p)
+{
+    for (size_t i = 0; i < params.size() && i < p.values.size(); ++i)
+    {
+        auto* param = params[i];
+        param->setValueNotifyingHost (param->convertTo0to1 (p.values[i]));
+    }
+    presetName = p.name;
+}
+
+preset::LoadReport AutoSynthProcessor::loadPresetJson (const juce::String& json)
+{
+    preset::Preset p;
+    auto report = preset::fromJson (json, p);
+    if (report.ok)
+        applyPreset (p);
+    return report;
+}
+
+bool AutoSynthProcessor::savePresetToFile (const juce::File& file) const
+{
+    return file.replaceWithText (getPresetJson());
+}
+
+preset::LoadReport AutoSynthProcessor::loadPresetFromFile (const juce::File& file)
+{
+    if (! file.existsAsFile())
+    {
+        preset::LoadReport r;
+        r.error = "file not found: " + file.getFullPathName();
+        return r;
+    }
+    return loadPresetJson (file.loadFileAsString());
+}
+
+float AutoSynthProcessor::getParameterValue (const juce::String& id) const
+{
+    const int index = findParamIndex (id.toStdString());
+    return index >= 0 ? rawValues[(size_t) index]->load() : 0.0f;
+}
+
+void AutoSynthProcessor::setParameterValue (const juce::String& id, float plainValue)
+{
+    const int index = findParamIndex (id.toStdString());
+    if (index < 0)
+        return;
+    auto* param = params[(size_t) index];
+    param->setValueNotifyingHost (param->convertTo0to1 (plainValue));
+}
+
+void AutoSynthProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    const auto json = getPresetJson();
+    destData.replaceAll (json.toRawUTF8(), json.getNumBytesAsUTF8());
+}
+
+void AutoSynthProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    loadPresetJson (juce::String::fromUTF8 (static_cast<const char*> (data), sizeInBytes));
+}
+
+juce::AudioProcessorEditor* AutoSynthProcessor::createEditor()
+{
+    return new AutoSynthEditor (*this);
+}
+
+} // namespace autosynth
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new autosynth::AutoSynthProcessor();
+}
