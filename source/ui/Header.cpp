@@ -218,6 +218,8 @@ Header::Header (UiContext& c)
     save = makeButton ("Save");
     save->getProperties().set ("inkBorder", true);
     theme = makeButton ("Dark", false, 12.0f);
+    keys = makeButton ("Keys", false, 12.0f);
+    keys->setClickingTogglesState (true);
     a = makeButton ("A");
     b = makeButton ("B");
     for (auto* x : { a.get(), b.get() })
@@ -227,13 +229,14 @@ Header::Header (UiContext& c)
         x->setClickingTogglesState (true);
     }
     for (juce::Component* x : { (juce::Component*) &prev, (juce::Component*) &next, (juce::Component*) &undo, (juce::Component*) &redo,
-                                (juce::Component*) save.get(), (juce::Component*) theme.get(), (juce::Component*) a.get(), (juce::Component*) b.get() })
+                                (juce::Component*) save.get(), (juce::Component*) theme.get(), (juce::Component*) keys.get(), (juce::Component*) a.get(), (juce::Component*) b.get() })
         addAndMakeVisible (x);
     prev.setTooltip ("Previous preset");
     next.setTooltip ("Next preset");
     undo.setTooltip ("Undo the last applied AI change");
     redo.setTooltip ("Redo");
     theme->setTooltip ("Switch light or dark");
+    keys->setTooltip ("Show or hide the on-screen keyboard (play with A to K, Z and X shift the octave)");
 
     prev.onClick = [this] { ctx.session.stepPreset (-1); };
     next.onClick = [this] { ctx.session.stepPreset (1); };
@@ -242,6 +245,12 @@ Header::Header (UiContext& c)
     save->onClick = [this] { if (onSave) onSave(); };
     a->onClick = [this] { ctx.session.selectAB (false); update(); };
     b->onClick = [this] { ctx.session.selectAB (true); update(); };
+    keys->onClick = [this]
+    {
+        if (ctx.toggleKeys)
+            ctx.toggleKeys();
+        update();
+    };
     theme->onClick = [this]
     {
         ctx.session.setDark (! ctx.session.isDark());
@@ -273,8 +282,8 @@ void Header::resized()
     x += 12;
     prev.setBounds (x, (h - 32) / 2, 32, 32);
     x += 36;
-    presetArea = { x, 0, 260, h };
-    x += 264;
+    presetArea = { x, 0, 212, h };  // 260 in the mockup; 48 px went to the Keys button
+    x += 216;
     next.setBounds (x, (h - 32) / 2, 32, 32);
     x += 32 + 12;
     separators.push_back (x);
@@ -293,6 +302,7 @@ void Header::resized()
     b->setBounds (x + 36, (h - 28) / 2, 34, 28);
     x += 71 + 16;
     separators.push_back (x);
+    const int themeCellX = x;
 
     int r = getWidth();
     const auto small = fonts::barlow (12.0f);
@@ -318,8 +328,12 @@ void Header::resized()
         oversampling->setBounds (statsArea.getRight() - statGap - osW, (h - 22) / 2, osW, 22);
     r = statsArea.getX();
     separators.push_back (r);
-    const int tw = (int) textWidth (small, "Light") + 26;
-    theme->setBounds (r - 16 - tw, (h - 30) / 2, tw, 30);
+    // Keys and Dark/Light share the cell between Compare and the readouts.
+    const int tw = (int) textWidth (small, "Light") + 22;
+    const int kw = (int) textWidth (small, "Keys") + 22;
+    const int pad = juce::jmax (8, juce::jmin (16, (r - themeCellX - tw - kw - 6) / 2));
+    keys->setBounds (themeCellX + pad, (h - 30) / 2, kw, 30);
+    theme->setBounds (keys->getRight() + 6, (h - 30) / 2, tw, 30);
 }
 
 void Header::paint (juce::Graphics& g)
@@ -419,6 +433,7 @@ void Header::update()
     a->setToggleState (ab && ! ctx.session.isB(), juce::dontSendNotification);
     b->setToggleState (ab && ctx.session.isB(), juce::dontSendNotification);
     theme->setButtonText (ctx.session.isDark() ? "Light" : "Dark");
+    keys->setToggleState (ctx.proc.isKeyboardShown(), juce::dontSendNotification);
     master->repaint();
     if (oversampling)
         oversampling->repaint();

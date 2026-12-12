@@ -3,7 +3,7 @@
 #include <array>
 
 // Header (52 px): name; preset prev / name (opens the browser) / next with "edited, not saved"
-// in red after an AI apply; Save, Undo, Redo; Compare A | B; Dark/Light; voices, glide, CPU
+// in red after an AI apply; Save, Undo, Redo; Compare A | B; Keys (on-screen keyboard); Dark/Light; voices, glide, CPU
 // (and oversampling when the parameter exists); master level.
 
 #include "ui/Controls.h"
@@ -56,7 +56,7 @@ private:
     juce::Rectangle<int> voiceArea() const;
     UiContext& ctx;
     IconButton prev, next, undo, redo;
-    std::unique_ptr<juce::TextButton> save, theme, a, b;
+    std::unique_ptr<juce::TextButton> save, theme, keys, a, b;
     std::unique_ptr<MasterBar> master;
     std::unique_ptr<MenuLabel> oversampling;
     std::array<int, 3> statWidths { 70, 80, 52 };

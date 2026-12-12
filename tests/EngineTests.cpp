@@ -478,3 +478,61 @@ TEST_CASE ("random automation of every parameter while notes play stays finite",
         REQUIRE (s.finite);
     }
 }
+
+TEST_CASE ("notes from the on-screen keyboard state reach the engine", "[engine][midi][keyboard]")
+{
+    Harness h;
+    CHECK (h.render (0.1).peak == 0.0f);
+
+    auto& keys = h.proc.getKeyboardState();
+    keys.noteOn (1, 60, 0.8f);  // message thread, as MidiKeyboardComponent does
+    const auto held = h.render (0.3);
+    CHECK (held.finite);
+    CHECK (held.peak > 0.05f);
+    CHECK (held.rms > 0.005);
+
+    keys.noteOff (1, 60, 0.0f);
+    h.render (3.0);  // release tail
+    CHECK (h.render (0.1).peak < 1.0e-4f);
+
+    // Host MIDI and the keyboard in the same block both play.
+    keys.noteOn (1, 48, 0.8f);
+    const auto both = h.render (0.2, Harness::noteOn (67));
+    CHECK (both.peak > 0.05f);
+    keys.allNotesOff (1);
+}
+
+TEST_CASE ("processBlock does not allocate with on-screen keyboard notes", "[engine][realtime][keyboard]")
+{
+    Harness h;
+    h.set ("osc1_unison_voices", 4.0f);
+    h.render (0.05);  // warm up
+
+    auto& keys = h.proc.getKeyboardState();
+    juce::MidiBuffer host;
+    host.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 90), 3);
+    host.addEvent (juce::MidiMessage::noteOff (1, 64), 400);
+    juce::MidiBuffer empty;
+
+    for (int round = 0; round < 3; ++round)
+    {
+        // Message thread: the keyboard queues notes (allocation there is fine).
+        for (int n : { 48, 55, 60 })
+            keys.noteOn (1, n + round, 0.8f);
+
+        allocationCount = 0;
+        trackAllocations = true;
+        h.proc.processBlock (h.buffer, host);
+        for (int i = 0; i < 10; ++i)
+            h.proc.processBlock (h.buffer, empty);
+        trackAllocations = false;
+        CHECK (allocationCount.load() == 0);
+
+        keys.allNotesOff (1);
+        allocationCount = 0;
+        trackAllocations = true;
+        h.proc.processBlock (h.buffer, empty);
+        trackAllocations = false;
+        CHECK (allocationCount.load() == 0);
+    }
+}

@@ -1,7 +1,7 @@
 // Renders the editor headlessly to PNGs, in light and dark, for design review against
 // docs/design/mockups and for CI (no window or audio device needed):
 //   autosynth_ui_snapshot --out <dir> [--scale 1]
-// States: main (idle), main with an AI proposal pending, main after Apply, mod matrix,
+// States: main (idle), main with the on-screen keyboard (a chord held), main with an AI proposal pending, main after Apply, mod matrix,
 // preset browser, settings, more controls; the engine-upgrade controls (an imported user
 // wavetable, the Distortion panel with its mode, oversampling); and listen-and-refine with a
 // reference clip (mid-listening, then its proposal). Proposals come from a scripted provider
@@ -182,6 +182,14 @@ int main (int argc, char** argv)
 
         root.main().selectEffect (4);  // Reverb, as in the mockup
         snap ("main");
+
+        // The on-screen keyboard (the standalone's default), with a chord held.
+        root.setKeysShown (true);
+        for (int n : { 60, 64, 67 })
+            proc.getKeyboardState().noteOn (1, n, 0.8f);
+        snap ("main-keys");
+        proc.getKeyboardState().allNotesOff (1);
+        root.setKeysShown (false);
 
         session.send ("warm detuned supersaw pad, slow attack, airy");
         pump ([&] { return ! session.busy(); }, 10000);
