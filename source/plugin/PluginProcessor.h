@@ -51,6 +51,16 @@ public:
     bool savePresetToFile (const juce::File& file) const;
     preset::LoadReport loadPresetFromFile (const juce::File& file);
 
+    // User wavetables (message thread). Import and mip-map building happen here, never on the
+    // audio thread; the engine swaps the finished table in lock-free.
+    // Loads a .wav (single cycle or Serum-style multi-frame) into an oscillator and selects "User".
+    bool loadUserWavetableFile (int oscillator, const juce::File& file, juce::String& error);
+    // Installs already-decoded frames (returns false if `data` is not a valid table).
+    bool setUserWavetable (int oscillator, WavetableData data);
+    void clearUserWavetable (int oscillator);
+    // The table currently loaded into an oscillator, or nullptr.
+    const WavetableData* getUserWavetable (int oscillator) const;
+
     // Plain value of a parameter by id (message thread / tests).
     float getParameterValue (const juce::String& id) const;
     void setParameterValue (const juce::String& id, float plainValue);
@@ -59,6 +69,8 @@ public:
     void pushUiMidi (const juce::MidiMessage& m) noexcept;
 
     juce::AudioProcessorValueTreeState& getState() noexcept { return apvts; }
+    // Oversampling factor used by the last processed block (offline renders use 4x).
+    int getOversamplingFactor() const noexcept { return engine.getOversamplingFactor(); }
     juce::String presetName { "Init" };
 
 private:

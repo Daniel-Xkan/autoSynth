@@ -152,7 +152,7 @@ WavetableBank::WavetableBank()
 {
     const auto gens = generators();
     numTables_ = (int) gens.size();
-    jassert (numTables_ == (int) choices::wavetables().size());
+    jassert (numTables_ == (int) choices::wavetables().size() - 1);  // + "User"
 
     data.assign ((size_t) numTables_ * kNumLevels * kNumFrames * kStride, 0.0f);
 

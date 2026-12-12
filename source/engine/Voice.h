@@ -1,6 +1,8 @@
 #pragma once
 
+#include "dsp/Distortion.h"
 #include "dsp/DspUtils.h"
+#include "dsp/Oversampling.h"
 #include "dsp/Wavetable.h"
 #include "engine/ParamIndices.h"
 
@@ -27,7 +29,8 @@ enum ModSource
     kNumModSources = 19
 };
 
-constexpr int kControlBlock = 16;  // samples between modulation/control updates
+constexpr int kControlBlock = 16;  // host-rate samples between modulation/control updates
+constexpr int kMaxVoiceBlock = kControlBlock * dsp::kMaxOversampling;  // voice samples per control block
 
 struct ActiveModSlot
 {
@@ -43,18 +46,27 @@ struct VoiceContext
     const float* norm = nullptr;   // the same values, normalised 0..1
     const ActiveModSlot* slots = nullptr;
     int numSlots = 0;
-    float sampleRate = 44100.0f;
+    float sampleRate = 44100.0f;  // voice (oversampled) rate
+    int oversampling = 1;         // voice rate / host rate
+    float controlSeconds = 0.0f;  // duration of this control block
     float pitchBend = 0.0f;   // -1..1
     float modWheel = 0.0f;    // 0..1
     float aftertouch = 0.0f;  // 0..1
     float lfoCyclesPerSecondSynced[kNumLfos] {};  // tempo-synced rates (cycles/s), used when sync is on
     float freeLfoValue[kNumLfos] {};              // shared value for LFOs in Free mode
+    const dsp::LfoState* freeLfosBefore = nullptr; // shared Free-mode LFO states before this block's advance
+    std::array<TableView, kNumOscillators> userTables {};  // imported tables (invalid view = none)
+    bool perVoiceDistortion = false;
+    float distortionFade = 0.0f;  // enable fade of the distortion (0 = off)
 };
 
 class Voice
 {
 public:
+    // sampleRate is the host rate; buffers are sized for the highest oversampling factor.
     void prepare (float sampleRate, int numParams);
+    // Changes the voice rate to host rate * factor (no allocation).
+    void setOversampling (int factor) noexcept;
     void reset();
 
     // Start a new note. `glideFrom` < 0 means no glide.
@@ -64,7 +76,7 @@ public:
     void release();
     void kill();
 
-    // Adds `n` (<= kControlBlock) samples into out L/R.
+    // Adds `n` (<= kMaxVoiceBlock) samples at the voice rate into out L/R.
     void render (float* outL, float* outR, int n, const VoiceContext& ctx);
 
     bool isActive() const noexcept { return active; }
@@ -72,6 +84,8 @@ public:
     int getNote() const noexcept { return note; }
     float getCurrentPitch() const noexcept { return currentNote; }
     float getSource (int s) const noexcept { return sources[(size_t) s]; }
+    // Current loudness weight (amp envelope x velocity gain), for combining per-note sources.
+    float getAmplitude() const noexcept { return lastAmp; }
 
     uint64_t age = 0;       // order in which voices were started (for stealing)
     bool keyDown = false;   // key physically held
@@ -87,7 +101,8 @@ private:
     class VoiceFilter
     {
     public:
-        void prepare (float sr);
+        void prepare (float maxSampleRate);
+        void setSampleRate (float sr);
         void reset();
         void update (int type, float cutoff, float resonance, float driveDb, float vowel);
         void process (float* L, float* R, int n, float mix);
@@ -105,7 +120,7 @@ private:
 
     void updateSources (const VoiceContext& ctx, int n);
     void applyModulation (const VoiceContext& ctx);
-    void renderOscillator (int index, float* busL[3], float* busR[3], int n, float pitch);
+    void renderOscillator (int index, float* busL[3], float* busR[3], int n, float pitch, const VoiceContext& ctx);
     void renderSub (float* busL[3], float* busR[3], int n, float pitch);
     void renderNoise (float* busL[3], float* busR[3], int n);
     static void routeTo (int destination, float*& l, float*& r, float* busL[3], float* busR[3], bool& both);
@@ -113,7 +128,8 @@ private:
     const ParamIndices& P = ParamIndices::get();
     const WavetableBank* bank = nullptr;
 
-    float sampleRate = 44100.0f;
+    float baseRate = 44100.0f, sampleRate = 44100.0f;
+    int factor = 1;
     bool active = false, releasing = false;
     int note = 60;
     float velocity = 1.0f;
@@ -128,10 +144,15 @@ private:
 
     std::array<dsp::Envelope, kNumEnvelopes> envs;
     std::array<dsp::LfoState, kNumLfos> lfos;
+    std::array<bool, kNumLfos> lfoFollowsFree {};  // Free mode: state copied from the shared LFO
     std::array<OscState, kNumOscillators> osc;
     float subPhase = 0.0f, subLastLevel = 0.0f, noiseLastLevel = 0.0f;
     dsp::Random rng;
     float pink[7] {};
+    float pinkPole[3] {}, pinkIn[3] {}, noiseGain = 1.0f;
+    dsp::Distortion dist;
+    bool distActive = false;
+    float lastMasterRatio = 1.0f;
     std::array<VoiceFilter, kNumFilters> filters;
     float lastAmp = 0.0f;
 };
