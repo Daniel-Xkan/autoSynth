@@ -1,3 +1,4 @@
+#include "dsp/UserWavetable.h"
 #include "dsp/Wavetable.h"
 #include "plugin/PluginProcessor.h"
 
@@ -143,7 +144,7 @@ TEST_CASE ("rendering a note produces non-silent, finite audio that stops after 
 TEST_CASE ("wavetables are band-limited and normalised", "[engine][wavetable]")
 {
     const auto& bank = WavetableBank::get();
-    REQUIRE (bank.numTables() == (int) choices::wavetables().size());
+    REQUIRE (bank.numTables() == (int) choices::wavetables().size() - 1);  // the last choice is "User"
     for (int t = 0; t < bank.numTables(); ++t)
         for (int f = 0; f < WavetableBank::kNumFrames; f += 7)
         {
@@ -362,6 +363,72 @@ TEST_CASE ("processBlock does not allocate", "[engine][realtime]")
         h.proc.processBlock (h.buffer, empty);
     trackAllocations = false;
     CHECK (allocationCount.load() == 0);
+}
+
+TEST_CASE ("processBlock does not allocate with oversampling, per-voice modulation and user wavetables", "[engine][realtime]")
+{
+    Harness h;
+    std::vector<float> frames;
+    for (int f = 0; f < 4; ++f)
+        for (int i = 0; i < 2048; ++i)
+            frames.push_back (std::sin (6.2831853f * (float) i / 2048.0f * (float) (1 + f)));
+    auto table = wavetable_import::fromSamples (frames.data(), (int) frames.size(), 2048, "Test").data;
+    REQUIRE (h.proc.setUserWavetable (0, table));
+    h.setChoice ("osc1_wavetable", "User");
+    h.set ("osc1_unison_voices", 4.0f);
+    h.setChoice ("oversampling", "4x");
+    h.set ("dist_enable", 1.0f);
+    h.setChoice ("dist_mode", "Per Voice");
+    h.set ("reverb_enable", 1.0f);
+    h.set ("noise_enable", 1.0f);
+    h.setChoice ("noise_type", "Pink");
+    h.setChoice ("lfo1_mode", "Free");
+    h.setChoice ("mod1_source", "Env 2");
+    h.setChoice ("mod1_destination", "dist_drive");
+    h.set ("mod1_amount", 0.5f);
+    h.setChoice ("mod2_source", "Velocity");
+    h.setChoice ("mod2_destination", "lfo1_rate");
+    h.set ("mod2_amount", 0.5f);
+    h.setChoice ("mod3_source", "Env 2");
+    h.setChoice ("mod3_destination", "master_volume");
+    h.set ("mod3_amount", -0.2f);
+    h.setChoice ("mod4_source", "Velocity");
+    h.setChoice ("mod4_destination", "reverb_mix");
+    h.set ("mod4_amount", 0.3f);
+    h.setChoice ("mod5_source", "LFO 1");
+    h.setChoice ("mod5_destination", "osc1_position");
+    h.set ("mod5_amount", 0.5f);
+
+    juce::MidiBuffer m;
+    for (int n : { 48, 55, 60, 64 })
+        m.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 90), 7);
+    juce::MidiBuffer empty;
+    h.render (0.05);  // warm up
+
+    for (int round = 0; round < 3; ++round)
+    {
+        // Message thread: swap the table (allocates here, which is fine) ...
+        table.name = "Swap " + juce::String (round);
+        if (round == 2)
+            h.proc.clearUserWavetable (0);
+        else
+            REQUIRE (h.proc.setUserWavetable (0, table));
+        if (round == 1)
+        {
+            h.setChoice ("oversampling", "2x");
+            h.setChoice ("dist_mode", "Global");
+        }
+
+        // ... audio thread: picking it up and rendering must not allocate.
+        allocationCount = 0;
+        trackAllocations = true;
+        h.proc.processBlock (h.buffer, round == 0 ? m : empty);
+        for (int i = 0; i < 10; ++i)
+            h.proc.processBlock (h.buffer, empty);
+        trackAllocations = false;
+        INFO ("round " << round);
+        CHECK (allocationCount.load() == 0);
+    }
 }
 
 TEST_CASE ("random patches render finite audio", "[engine][fuzz]")

@@ -8,6 +8,7 @@ add_executable(AutoSynthTests
     ParameterListTests.cpp
     PresetTests.cpp
     EngineTests.cpp
+    EngineUpgradeTests.cpp
     AiTests.cpp)
 
 autosynth_link_shared_code(AutoSynthTests)

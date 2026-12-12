@@ -42,6 +42,7 @@ target_sources(AutoSynth PRIVATE
     source/params/ParamSpec.cpp
     source/params/ParameterList.cpp
     source/dsp/Wavetable.cpp
+    source/dsp/UserWavetable.cpp
     source/engine/SynthEngine.cpp
     source/engine/Voice.cpp
     source/effects/EffectsChain.cpp
@@ -111,3 +112,6 @@ if(AUTOSYNTH_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# Sound analysis library and autosynth_analyze tool (analysis/).
+add_subdirectory(analysis)

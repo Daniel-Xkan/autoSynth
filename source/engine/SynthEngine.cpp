@@ -19,6 +19,18 @@ bool isGlobalGroup (const ParamSpec& p)
             return true;
     return p.id == "master_volume";
 }
+
+// Marks "clear this slot" in pendingTables (never dereferenced).
+UserWavetable* clearedTableMarker() noexcept
+{
+    static char marker;
+    return reinterpret_cast<UserWavetable*> (&marker);
+}
+
+int factorForChoice (int choice) noexcept
+{
+    return choice <= 0 ? 1 : (choice == 1 ? 2 : 4);
+}
 } // namespace
 
 SynthEngine::SynthEngine()
@@ -29,6 +41,7 @@ SynthEngine::SynthEngine()
     plain.resize ((size_t) numParams);
     isContinuous.resize ((size_t) numParams);
     isGlobal.resize ((size_t) numParams);
+    isDistortion.resize ((size_t) numParams);
     settled.resize ((size_t) numParams, 1);
     globalVals.resize ((size_t) numParams);
     globalOffset.resize ((size_t) numParams, 0.0f);
@@ -41,6 +54,7 @@ SynthEngine::SynthEngine()
         smoothNorm[(size_t) i] = s.toNormalised (s.defaultValue);
         isContinuous[(size_t) i] = s.type == ParamType::Float ? 1 : 0;
         isGlobal[(size_t) i] = isGlobalGroup (s) ? 1 : 0;
+        isDistortion[(size_t) i] = s.group == "Distortion" ? 1 : 0;
     }
 
     for (const auto& id : choices::modDestinations())
@@ -51,6 +65,53 @@ SynthEngine::SynthEngine()
     ctx.slots = voiceSlots.data();
 
     WavetableBank::get();  // build the tables now, never on the audio thread
+    retiredTables.reserve (16);
+}
+
+SynthEngine::~SynthEngine() = default;
+
+//==============================================================================
+void SynthEngine::setUserWavetable (int oscillator, std::unique_ptr<UserWavetable> table)
+{
+    if (oscillator < 0 || oscillator >= kNumOscillators)
+        return;
+    const auto o = (size_t) oscillator;
+    UserWavetable* published = table != nullptr ? table.get() : clearedTableMarker();
+    UserWavetable* unconsumed = pendingTables[o].exchange (published, std::memory_order_acq_rel);
+
+    auto old = std::move (ownedTables[o]);
+    ownedTables[o] = std::move (table);
+    if (old != nullptr && old.get() != unconsumed)
+        // The audio thread may be playing it: keep it until two more blocks have finished
+        // (one may already be running; the next one starts with the new table).
+        retiredTables.push_back ({ std::move (old), audioEpoch.load (std::memory_order_acquire) });
+    // else: replaced before the audio thread ever saw it, so it can go now.
+    collectRetiredWavetables();
+}
+
+const UserWavetable* SynthEngine::getUserWavetable (int oscillator) const noexcept
+{
+    return oscillator >= 0 && oscillator < kNumOscillators ? ownedTables[(size_t) oscillator].get() : nullptr;
+}
+
+void SynthEngine::collectRetiredWavetables()
+{
+    const auto now = audioEpoch.load (std::memory_order_acquire);
+    retiredTables.erase (std::remove_if (retiredTables.begin(), retiredTables.end(),
+                                         [now] (const RetiredTable& r) { return now >= r.epoch + 2; }),
+                         retiredTables.end());
+}
+
+void SynthEngine::consumeUserWavetables() noexcept
+{
+    for (int o = 0; o < kNumOscillators; ++o)
+    {
+        UserWavetable* p = pendingTables[(size_t) o].exchange (nullptr, std::memory_order_acq_rel);
+        if (p == nullptr)
+            continue;
+        activeTables[(size_t) o] = p == clearedTableMarker() ? nullptr : p;
+        ctx.userTables[(size_t) o] = activeTables[(size_t) o] != nullptr ? activeTables[(size_t) o]->view() : TableView {};
+    }
 }
 
 void SynthEngine::prepare (double sr, int maxBlockSize)
@@ -59,7 +120,11 @@ void SynthEngine::prepare (double sr, int maxBlockSize)
     sampleRate = sr;
     for (auto& v : voices)
         v.prepare ((float) sr, numParams);
+    factor = 1;
+    decimator.reset();
     effects.prepare (sr);
+    consumeUserWavetables();  // the audio thread is stopped while preparing
+    audioEpoch.fetch_add (2, std::memory_order_acq_rel);
     reset();
     snapToTargets();
 }
@@ -71,6 +136,8 @@ void SynthEngine::reset()
     for (int k = 0; k < kNumLfos; ++k)
         freeLfos[(size_t) k].reset (0.0f, 777u + (uint32_t) k);
     effects.reset();
+    decimator.reset();
+    heldPerNoteSources.fill (0.0f);
     heldCount = 0;
     lastPitch = -1.0f;
     sustainPedal = false;
@@ -315,15 +382,32 @@ void SynthEngine::updateControl (int n) noexcept
     ctx.modWheel += (modWheelTarget - ctx.modWheel) * pcoef;
     ctx.aftertouch += (aftertouchTarget - ctx.aftertouch) * pcoef;
 
-    // Free-running LFOs and tempo-synced rates.
+    // Oversampling factor (offline renders always use the highest).
+    const int newFactor = nonRealtime ? dsp::kMaxOversampling : factorForChoice ((int) plain[(size_t) P.oversampling]);
+    if (newFactor != factor)
+    {
+        factor = newFactor;
+        for (auto& v : voices)
+            v.setOversampling (factor);
+        decimator.reset();
+    }
+
+    // Free-running LFOs and tempo-synced rates. Voices advance their own copies of the
+    // Free-mode LFOs with exactly the same arithmetic (see Voice::updateSources).
+    const float dt = (float) n / sr;
+    freeLfosBefore = freeLfos;
     for (int k = 0; k < kNumLfos; ++k)
     {
         const auto& l = P.lfo[(size_t) k];
         const float synced = (float) (tempo / 60.0 / syncDivisionInBeats ((int) plain[(size_t) l.syncRate]));
         ctx.lfoCyclesPerSecondSynced[k] = synced;
         const float rate = plain[(size_t) l.sync] > 0.5f ? synced : plain[(size_t) l.rate];
-        ctx.freeLfoValue[k] = freeLfos[(size_t) k].advance ((int) plain[(size_t) l.shape], rate * (float) n / sr);
+        ctx.freeLfoValue[k] = freeLfos[(size_t) k].advance ((int) plain[(size_t) l.shape], rate * dt);
     }
+    ctx.freeLfosBefore = freeLfosBefore.data();
+    ctx.controlSeconds = dt;
+    ctx.oversampling = factor;
+    ctx.perVoiceDistortion = plain[(size_t) P.distMode] > 0.5f;
 
     // Resolve the mod matrix once per control block.
     numVoiceSlots = numGlobalSlots = 0;
@@ -340,7 +424,12 @@ void SynthEngine::updateControl (int n) noexcept
         const int dest = destParamIndex[(size_t) destChoice];
         if (dest < 0)
             continue;
-        if (isGlobal[(size_t) dest])
+        bool global = isGlobal[(size_t) dest] != 0;
+        if (global && isDistortion[(size_t) dest] && ctx.perVoiceDistortion)
+            global = false;  // Per Voice distortion: every voice applies its own modulation
+        if (global && dest == P.masterVolume && isPerNoteSource (source))
+            global = false;  // applied per voice as a relative gain (see Voice::render)
+        if (global)
             globalSlots[(size_t) numGlobalSlots++] = { source, dest, amount };
         else
             voiceSlots[(size_t) numVoiceSlots++] = { source, dest, amount };
@@ -350,38 +439,79 @@ void SynthEngine::updateControl (int n) noexcept
     ctx.norm = smoothNorm.data();
     ctx.slots = voiceSlots.data();
     ctx.numSlots = numVoiceSlots;
-    ctx.sampleRate = sr;
+    ctx.sampleRate = sr * (float) factor;
+}
+
+bool SynthEngine::isPerNoteSource (int source) const noexcept
+{
+    if (source >= kSrcLfo1 && source < kSrcLfo1 + kNumLfos)
+        return plain[(size_t) P.lfo[(size_t) (source - kSrcLfo1)].mode] > 0.5f;  // Retrigger
+    return (source >= kSrcEnv1 && source < kSrcEnv1 + kNumEnvelopes) || source == kSrcVelocity
+           || source == kSrcNote || source == kSrcRandom;
+}
+
+// Source values for global (effects / master) destinations. Engine-wide sources are used as
+// they are. Per-note sources are combined over the sounding voices: envelopes, velocity, note
+// and random are averaged, weighted by each voice's current loudness (so a quiet release tail
+// does not dominate a new chord); retriggered LFOs come from the newest voice (averaging LFOs
+// with different phases would cancel them out). With no voice sounding the last values are held
+// so effect tails do not jump.
+void SynthEngine::computeGlobalSources (float* src) noexcept
+{
+    for (int k = 0; k < kNumLfos; ++k)
+        src[kSrcLfo1 + k] = ctx.freeLfoValue[k];
+    src[kSrcModWheel] = ctx.modWheel;
+    src[kSrcPitchBend] = ctx.pitchBend;
+    src[kSrcAftertouch] = ctx.aftertouch;
+    for (int k = 0; k < kNumMacros; ++k)
+        src[kSrcMacro1 + k] = plain[(size_t) P.macro[(size_t) k]];
+
+    static constexpr int averaged[] = { kSrcEnv1, kSrcEnv1 + 1, kSrcEnv1 + 2, kSrcEnv1 + 3,
+                                        kSrcVelocity, kSrcNote, kSrcRandom };
+    float sum[kNumModSources] {};
+    float weightSum = 0.0f;
+    for (auto& v : voices)
+    {
+        if (! v.isActive())
+            continue;
+        const float w = v.getAmplitude() + 1.0e-4f;  // a just-started voice still counts a little
+        weightSum += w;
+        for (int s : averaged)
+            sum[s] += w * v.getSource (s);
+    }
+    if (weightSum > 0.0f)
+        for (int s : averaged)
+            heldPerNoteSources[(size_t) s] = sum[s] / weightSum;
+    if (Voice* nv = newestVoice())
+        for (int k = 0; k < kNumLfos; ++k)
+            heldPerNoteSources[(size_t) (kSrcLfo1 + k)] = nv->getSource (kSrcLfo1 + k);
+
+    for (int s : averaged)
+        src[s] = heldPerNoteSources[(size_t) s];
+    for (int k = 0; k < kNumLfos; ++k)
+        if (isPerNoteSource (kSrcLfo1 + k))
+            src[kSrcLfo1 + k] = heldPerNoteSources[(size_t) (kSrcLfo1 + k)];
 }
 
 void SynthEngine::renderChunk (float* L, float* R, int n) noexcept
 {
     updateControl (n);
 
-    std::fill (L, L + n, 0.0f);
-    std::fill (R, R + n, 0.0f);
+    // Voices (and the distortion) run at the oversampled rate.
+    const int nOs = n * factor;
+    ctx.distortionFade = effects.advanceDistortionFade (plain[(size_t) P.distEnable] > 0.5f, n);
+    std::fill (osL.begin(), osL.begin() + nOs, 0.0f);
+    std::fill (osR.begin(), osR.begin() + nOs, 0.0f);
     for (auto& v : voices)
         if (v.isActive())
-            v.render (L, R, n, ctx);
+            v.render (osL.data(), osR.data(), nOs, ctx);
 
-    // Global (effects / master) modulation uses the newest voice's sources.
+    // Global (effects / master) modulation.
     std::copy (plain.begin(), plain.end(), globalVals.begin());
     if (numGlobalSlots > 0)
     {
-        Voice* nv = newestVoice();
         float src[kNumModSources] {};
-        if (nv != nullptr)
-            for (int s = 0; s < kNumModSources; ++s)
-                src[s] = nv->getSource (s);
-        else
-        {
-            for (int k = 0; k < kNumLfos; ++k)
-                src[kSrcLfo1 + k] = ctx.freeLfoValue[k];
-            src[kSrcModWheel] = ctx.modWheel;
-            src[kSrcPitchBend] = ctx.pitchBend;
-            src[kSrcAftertouch] = ctx.aftertouch;
-            for (int k = 0; k < kNumMacros; ++k)
-                src[kSrcMacro1 + k] = plain[(size_t) P.macro[(size_t) k]];
-        }
+        computeGlobalSources (src);
         for (int s = 0; s < numGlobalSlots; ++s)
             globalOffset[(size_t) globalSlots[(size_t) s].destination] += src[globalSlots[(size_t) s].source] * globalSlots[(size_t) s].amount;
         for (int s = 0; s < numGlobalSlots; ++s)
@@ -394,6 +524,10 @@ void SynthEngine::renderChunk (float* L, float* R, int n) noexcept
             }
         }
     }
+
+    if (! ctx.perVoiceDistortion)
+        effects.distortion (osL.data(), osR.data(), nOs, factor, globalVals.data(), ctx.distortionFade);
+    decimator.process (osL.data(), osR.data(), L, R, n, factor);
 
     effects.process (L, R, n, globalVals.data(), tempo);
 
@@ -418,6 +552,7 @@ void SynthEngine::renderChunk (float* L, float* R, int n) noexcept
         for (auto& v : voices)
             v.kill();
         effects.reset();
+        decimator.reset();
     }
 }
 
@@ -429,6 +564,8 @@ void SynthEngine::process (juce::AudioBuffer<float>& buffer, const juce::MidiBuf
     float* outR = numChannels > 1 ? buffer.getWritePointer (1) : nullptr;
     for (int c = 2; c < numChannels; ++c)
         buffer.clear (c, 0, numSamples);
+
+    consumeUserWavetables();
 
     auto it = midi.cbegin();
     const auto end = midi.cend();
@@ -462,6 +599,8 @@ void SynthEngine::process (juce::AudioBuffer<float>& buffer, const juce::MidiBuf
     for (; it != end; ++it)
         if ((*it).numBytes <= 3)
             handleMidiMessage ((*it).getMessage());
+
+    audioEpoch.fetch_add (1, std::memory_order_acq_rel);  // done with any table retired before this block
 }
 
 } // namespace autosynth

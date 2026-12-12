@@ -1,10 +1,50 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
 namespace autosynth
 {
+
+// A read-only view of one wavetable: `numFrames` frames at every mip level, laid
+// out as [level][frame][kStride samples] (the layout of WavetableBank and UserWavetable).
+struct TableView
+{
+    static constexpr int kFrameSize = 2048;
+    static constexpr int kStride = kFrameSize + 1;  // one guard sample for interpolation
+
+    const float* base = nullptr;
+    int numFrames = 0;
+
+    bool valid() const noexcept { return base != nullptr && numFrames > 0; }
+
+    const float* frame (int level, int frameIndex) const noexcept
+    {
+        return base + ((size_t) (level * numFrames + frameIndex)) * kStride;
+    }
+
+    // Reads at `position` (0..1 morph across frames) and `phase` (0..1) with linear interpolation.
+    float read (int level, float position, float phase) const noexcept
+    {
+        const float p = phase * (float) kFrameSize;
+        const int i = std::min ((int) p, kFrameSize - 1);
+        const float pf = p - (float) i;
+        if (numFrames < 2)
+        {
+            const float* a = frame (level, 0);
+            return a[i] + pf * (a[i + 1] - a[i]);
+        }
+        const float f = position * (float) (numFrames - 1);
+        const int f0 = std::clamp ((int) f, 0, numFrames - 2);
+        const float ff = f - (float) f0;
+        const float* a = frame (level, f0);
+        const float* b = a + kStride;
+        const float sa = a[i] + pf * (a[i + 1] - a[i]);
+        const float sb = b[i] + pf * (b[i + 1] - b[i]);
+        return sa + ff * (sb - sa);
+    }
+};
 
 // Built-in wavetables, generated in code at startup. Each table has kNumFrames
 // single-cycle frames; each frame is stored at kNumLevels band-limited mip levels
@@ -12,15 +52,21 @@ namespace autosynth
 class WavetableBank
 {
 public:
-    static constexpr int kFrameSize = 2048;
-    static constexpr int kStride = kFrameSize + 1;  // one guard sample for interpolation
+    static constexpr int kFrameSize = TableView::kFrameSize;
+    static constexpr int kStride = TableView::kStride;
     static constexpr int kNumFrames = 32;
     static constexpr int kNumLevels = 11;
 
     // Shared instance; constructed on first call (call it from a non-audio thread first).
     static const WavetableBank& get();
 
+    // Number of built-in tables (the wavetable choice list has one more entry, "User").
     int numTables() const noexcept { return numTables_; }
+
+    TableView view (int table) const noexcept
+    {
+        return { data.data() + (size_t) table * kNumLevels * kNumFrames * kStride, kNumFrames };
+    }
 
     const float* frame (int table, int level, int frameIndex) const noexcept
     {

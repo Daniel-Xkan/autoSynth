@@ -101,6 +101,7 @@ void AutoSynthProcessor::pushUiMidi (const juce::MidiMessage& m) noexcept
 void AutoSynthProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    engine.setNonRealtime (isNonRealtime());
 
     for (size_t i = 0; i < rawValues.size(); ++i)
         engine.setParameter ((int) i, rawValues[i]->load (std::memory_order_relaxed));
@@ -135,6 +136,9 @@ preset::Preset AutoSynthProcessor::getCurrentPreset() const
     p.name = presetName;
     for (auto* v : rawValues)
         p.values.push_back (v->load());
+    for (int o = 0; o < kNumOscillators; ++o)
+        if (const auto* t = getUserWavetable (o))
+            p.wavetables[(size_t) o] = *t;
     return p;
 }
 
@@ -151,6 +155,60 @@ void AutoSynthProcessor::applyPreset (const preset::Preset& p)
         param->setValueNotifyingHost (param->convertTo0to1 (p.values[i]));
     }
     presetName = p.name;
+
+    for (int o = 0; o < kNumOscillators; ++o)
+    {
+        const auto& t = p.wavetables[(size_t) o];
+        if (! t.isValid())
+            clearUserWavetable (o);
+        else if (const auto* current = getUserWavetable (o); current == nullptr || ! (*current == t))
+            setUserWavetable (o, t);  // unchanged tables are not rebuilt
+    }
+}
+
+bool AutoSynthProcessor::loadUserWavetableFile (int oscillator, const juce::File& file, juce::String& error)
+{
+    if (oscillator < 0 || oscillator >= kNumOscillators)
+    {
+        error = "no oscillator " + juce::String (oscillator + 1);
+        return false;
+    }
+    auto result = wavetable_import::fromFile (file);
+    if (! result.ok)
+    {
+        error = result.error;
+        return false;
+    }
+    if (! setUserWavetable (oscillator, std::move (result.data)))
+    {
+        error = "invalid wavetable";
+        return false;
+    }
+    const auto& specs = parameterList();
+    const auto id = "osc" + std::to_string (oscillator + 1) + "_wavetable";
+    setParameterValue (id, (float) (specs[(size_t) findParamIndex (id)].choices.size() - 1));  // "User"
+    return true;
+}
+
+bool AutoSynthProcessor::setUserWavetable (int oscillator, WavetableData data)
+{
+    auto table = UserWavetable::create (std::move (data));
+    if (table == nullptr)
+        return false;
+    engine.setUserWavetable (oscillator, std::move (table));
+    return true;
+}
+
+void AutoSynthProcessor::clearUserWavetable (int oscillator)
+{
+    if (engine.getUserWavetable (oscillator) != nullptr)
+        engine.setUserWavetable (oscillator, nullptr);
+}
+
+const WavetableData* AutoSynthProcessor::getUserWavetable (int oscillator) const
+{
+    const auto* t = engine.getUserWavetable (oscillator);
+    return t != nullptr ? &t->source() : nullptr;
 }
 
 preset::LoadReport AutoSynthProcessor::loadPresetJson (const juce::String& json)
