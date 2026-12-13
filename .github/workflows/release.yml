@@ -1,0 +1,98 @@
+name: Release
+
+# Pushing a tag like v0.2.0 builds a universal (arm64 + x86_64) Release, runs the tests, builds
+# the macOS installer with scripts/make_pkg.sh and publishes it as a GitHub release for the tag.
+# Running it by hand (workflow_dispatch) does the same but only uploads the .pkg as a workflow
+# artifact; no release is created.
+#
+# The installer is unsigned. To sign later, add repository secrets and pass them to make_pkg.sh
+# as CODESIGN_IDENTITY / PKG_SIGN_IDENTITY / NOTARY_PROFILE (see the hooks in that script);
+# importing the certificates into a temporary keychain would be a step before "Build installer".
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos-pkg:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      BUILD_DIR: build-pkg
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v="$(sed -nE 's/^project\(AutoSynth VERSION ([0-9][0-9.]*).*/\1/p' CMakeLists.txt)-dev.${GITHUB_SHA::7}"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version: $v"
+
+      - name: Configure (universal)
+        run: cmake -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build "$BUILD_DIR" -j4
+
+      - name: Test
+        run: ctest --test-dir "$BUILD_DIR" --output-on-failure
+
+      - name: Build installer
+        run: SKIP_BUILD=1 scripts/make_pkg.sh "${{ steps.version.outputs.version }}"
+
+      - name: Inspect installer
+        run: |
+          pkg="dist/AutoSynth-${{ steps.version.outputs.version }}-macOS.pkg"
+          pkgutil --check-signature "$pkg" || true   # unsigned for now
+          pkgutil --expand-full "$pkg" expanded
+          grep -ho 'install-location="[^"]*"' expanded/*/PackageInfo
+          for c in vst3:AutoSynth.vst3 au:AutoSynth.component app:AutoSynth.app; do
+            bundle="expanded/AutoSynth-${c%%:*}.pkg/Payload/${c#*:}"
+            test -d "$bundle"
+            echo "${c#*:}: $(lipo -archs "$bundle/Contents/MacOS/AutoSynth")"
+            codesign --verify --deep --strict "$bundle"
+          done
+          shasum -a 256 "$pkg" | tee "$pkg.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoSynth-${{ steps.version.outputs.version }}-macOS
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Create GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cat > notes.md <<EOF
+          AutoSynth $VERSION for macOS 11+ (universal: Apple silicon and Intel).
+
+          The installer puts the VST3 in /Library/Audio/Plug-Ins/VST3, the AU in
+          /Library/Audio/Plug-Ins/Components and the standalone app in /Applications.
+
+          **The installer is not signed or notarised.** macOS will block it on first open:
+          right-click the .pkg and choose Open, or run
+          \`xattr -dr com.apple.quarantine AutoSynth-$VERSION-macOS.pkg\` first. See the README's
+          Install section for the plug-ins and the app.
+          EOF
+          prerelease=()
+          [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --title "AutoSynth $VERSION" --notes-file notes.md \
+            --verify-tag ${prerelease[@]+"${prerelease[@]}"}

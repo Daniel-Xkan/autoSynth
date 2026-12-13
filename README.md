@@ -10,9 +10,66 @@ and 3b: the designed editor with the AI chat panel; see [docs/UI.md](docs/UI.md)
 
 The engine is written from scratch for this project (no Vital/Serum or other GPL code).
 
+## Install (macOS installer)
+
+Download `AutoSynth-<version>-macOS.pkg` from the
+[Releases](https://github.com/Daniel-Xkan/autoSynth/releases) page. It runs on macOS 11+ and is
+universal (Apple silicon and Intel). It installs, for all users:
+
+| Component | Installed to |
+|-----------|--------------|
+| VST3       | `/Library/Audio/Plug-Ins/VST3/AutoSynth.vst3` |
+| AU         | `/Library/Audio/Plug-Ins/Components/AutoSynth.component` |
+| Standalone | `/Applications/AutoSynth.app` |
+
+Click *Customize* in the installer to leave out any of the three.
+
+### First launch: the installer is not signed
+
+There is no Apple Developer ID yet, so the installer, the app and the plug-ins are neither signed
+with one nor notarised, and Gatekeeper blocks them the first time. Any one of these gets past it:
+
+- **The .pkg**: right-click (or Control-click) it in Finder and choose *Open*, then *Open* again.
+  Or clear the download quarantine first:
+  `xattr -dr com.apple.quarantine ~/Downloads/AutoSynth-<version>-macOS.pkg`
+- **The app**: right-click `/Applications/AutoSynth.app` and choose *Open* the first time. If macOS
+  still refuses, open *System Settings → Privacy & Security*, scroll to the message about
+  AutoSynth and click *Open Anyway*.
+- **Plug-ins or app still blocked** (a DAW reports AutoSynth as damaged or will not load it): remove
+  the quarantine flag from the installed bundles, then rescan.
+
+  ```sh
+  sudo xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/VST3/AutoSynth.vst3 \
+      /Library/Audio/Plug-Ins/Components/AutoSynth.component /Applications/AutoSynth.app
+  ```
+
+- **DAW rescan**: rescan plug-ins in your host (e.g. Logic: *Settings → Plug-in Manager → Reset &
+  Rescan Selection*; Ableton Live: *Settings → Plug-Ins → Rescan*). The installer restarts the AU
+  registrar; if the AU still does not appear, run `killall -9 AudioComponentRegistrar` or log out
+  and back in.
+
+To uninstall, delete the three bundles above.
+
+### Making the installer
+
+`scripts/make_pkg.sh` builds a universal Release (`build-pkg/`) and writes
+`dist/AutoSynth-<version>-macOS.pkg`. The version is the first argument, else a `v*` tag on
+`HEAD`, else the CMake project version. `SKIP_BUILD=1` packages an existing build; signing and
+notarisation hooks (`CODESIGN_IDENTITY`, `PKG_SIGN_IDENTITY`, `NOTARY_PROFILE`) stay off unless set.
+
+Releases are cut by CI: pushing a tag `v*` runs `.github/workflows/release.yml`, which builds,
+runs the tests, builds the installer and attaches it (with its SHA-256) to a GitHub release:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+A tag with a suffix (`v0.2.0-beta.1`) is published as a pre-release. Running the workflow by hand
+(*Actions → Release → Run workflow*) builds the installer as a workflow artifact without a release.
+
 ## Requirements
 
-- macOS 11+ with Xcode (or the Command Line Tools) — tested with Apple clang 21 / Xcode 26
+- To build: macOS 11+ with Xcode (or the Command Line Tools) — tested with Apple clang 21 / Xcode 26
 - CMake 3.22+
 - Network access on first configure: JUCE 8.0.15 and Catch2 3.7.1 are fetched with CMake `FetchContent`
 
@@ -89,7 +146,8 @@ The Catch2 suite (`tests/`) covers:
 
 pluginval (strictness 10) passes on the VST3 and AU, and `auval -v aumu Asy1 Atsy` passes once
 the component is installed. CI (`.github/workflows/ci.yml`) builds, runs the tests, checks the
-parameter JSON is current and runs pluginval on the VST3 and the AU.
+parameter JSON is current and runs pluginval on the VST3 and the AU. Tags `v*` also build and publish the
+installer (`.github/workflows/release.yml`; see [Install](#install-macos-installer)).
 
 ## Run
 
