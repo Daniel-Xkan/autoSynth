@@ -16,6 +16,7 @@ EditorRoot::EditorRoot (AutoSynthProcessor& proc, EditorSession& session) : ctx 
     ctx.openMore = [this] { show (Overlay::More); };
     ctx.openPresets = [this] { show (Overlay::Presets); };
     ctx.openSettings = [this] { show (Overlay::Settings); };
+    ctx.openWavetableEditor = [this] (int o) { openWavetableEditor (o); };
     ctx.closeOverlay = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<EditorRoot> (this)] { if (safe) safe->show (Overlay::None); }); };
     ctx.onThemeChanged = [this] { applyTheme(); };
     ctx.toggleKeys = [this] { setKeysShown (! keysShown()); };
@@ -55,6 +56,12 @@ EditorRoot::~EditorRoot()
     setLookAndFeel (nullptr);
 }
 
+void EditorRoot::openWavetableEditor (int oscillator)
+{
+    wavetableOsc = juce::jlimit (0, kNumOscillators - 1, oscillator);
+    show (Overlay::Wavetable);
+}
+
 void EditorRoot::show (Overlay o)
 {
     overlayComp.reset();
@@ -71,6 +78,7 @@ void EditorRoot::show (Overlay o)
             break;
         }
         case Overlay::Settings:  overlayComp = std::make_unique<SettingsPanel> (ctx); break;
+        case Overlay::Wavetable: overlayComp = std::make_unique<WavetableEditor> (ctx, wavetableOsc); break;
         case Overlay::None:      break;
     }
     if (overlayComp != nullptr)
@@ -121,7 +129,8 @@ void EditorRoot::resized()
     {
         case Overlay::ModMatrix:
         case Overlay::More:     overlayComp->setBounds (r); break;
-        case Overlay::Presets:  overlayComp->setBounds (getLocalBounds().withHeight (designHeight)); break;
+        case Overlay::Presets:
+        case Overlay::Wavetable: overlayComp->setBounds (getLocalBounds().withHeight (designHeight)); break;
         case Overlay::Settings: overlayComp->setBounds (chatArea); break;
         case Overlay::None:     break;
     }
@@ -179,6 +188,8 @@ void EditorRoot::refresh (bool force)
         m->update();
     else if (auto* more = dynamic_cast<MorePage*> (overlayComp.get()))
         more->update();
+    else if (auto* w = dynamic_cast<WavetableEditor*> (overlayComp.get()))
+        w->update();
     else if (auto* s = dynamic_cast<SettingsPanel*> (overlayComp.get()))
         s->update();
 }
