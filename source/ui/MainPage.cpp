@@ -664,7 +664,7 @@ public:
         order.insert (order.begin() + juce::jlimit (0, (int) order.size(), slot), effect);
         Changes changes;
         for (size_t k = 0; k < order.size(); ++k)
-            if (const int p = effects[(size_t) order[k]].orderParam; p >= 0 && std::lround (ctx.view.value (p)) != (long) k + 1)
+            if (const int p = effects[(size_t) order[k]].orderParam; p >= 0 && std::lround (ctx.view.actual (p)) != (long) k + 1)
                 changes.push_back ({ p, (float) k + 1.0f });
         if (! changes.empty())
             ctx.applyChanges (changes);

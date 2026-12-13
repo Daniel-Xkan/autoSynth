@@ -22,9 +22,21 @@ float norm (const ParamSpec& s, float plain)
 } // namespace
 
 //==============================================================================
-UiContext::UiContext (AutoSynthProcessor& p, EditorSession& s) : proc (p), session (s)
+UiContext::UiContext (AutoSynthProcessor& p, EditorSession& s)
+    : proc (p), session (s), clock ([] { return juce::Time::getMillisecondCounterHiRes(); })
 {
+    session.refreshSystemMotion();
     refresh();
+    session.onValuesJumped = [this]
+    {
+        jumped = true;
+        refresh();
+    };
+}
+
+UiContext::~UiContext()
+{
+    session.onValuesJumped = nullptr;
 }
 
 juce::RangedAudioParameter* UiContext::param (int index) const
@@ -36,6 +48,7 @@ juce::RangedAudioParameter* UiContext::param (int index) const
 
 void UiContext::setValue (int index, float plain)
 {
+    stopAnimation (index);
     proc.setParameterValueByIndex (index, plain);
 }
 
@@ -44,6 +57,35 @@ void UiContext::applyChanges (const Changes& changes)
     for (const auto& [i, v] : changes)
         setValue (i, v);
     refresh();
+}
+
+void UiContext::stopAnimation (int index)
+{
+    if (! animator.animating (index))
+        return;
+    animator.stop (index);
+    if (index >= 0 && index < (int) view.display.size())
+    {
+        view.display[(size_t) index] = view.actual (index);
+        if (session.stage() != EditorSession::Stage::Proposed)
+            view.pending[(size_t) index] = kNaN;
+    }
+}
+
+void UiContext::startAnimations (const std::vector<float>& before, const std::vector<float>& pendingBefore)
+{
+    const double now = clock();
+    for (size_t i = 0; i < view.values.size() && i < before.size() && i < specs.size(); ++i)
+    {
+        if (before[i] == view.values[i])
+            continue;
+        const auto& s = specs[i];
+        if (s.max <= s.min)
+            continue;
+        // Apply: the control was showing the proposal in red; the marker shrinks as it arrives.
+        const bool trail = i < pendingBefore.size() && ! std::isnan (pendingBefore[i]);
+        animator.start ((int) i, norm (s, before[i]), norm (s, view.values[i]), kindFor (s) != ControlKind::Knob, trail, now);
+    }
 }
 
 bool UiContext::refresh()
@@ -61,6 +103,39 @@ bool UiContext::refresh()
         if (r.source != "None" && r.destParam >= 0 && r.destParam < (int) depth.size())
             depth[(size_t) r.destParam] += r.amount;
 
+    // Animate from what was on screen (which may itself be mid-animation) to the new values.
+    animator.setReduceMotion (session.reduceMotion());
+    const auto displayedBefore = view.display.size() == values.size() ? view.display : view.values;
+    const auto pendingBefore = view.pending;
+    const bool startNow = std::exchange (jumped, false) && displayedBefore.size() == values.size();
+
+    const bool changed = values != view.values || depth != view.modDepth;
+    view.values = std::move (values);
+    view.modDepth = std::move (depth);
+    if (startNow)
+        startAnimations (displayedBefore, pendingBefore);
+
+    // Display values: the real ones, except for controls still travelling. A value that moved
+    // again since (host automation, MIDI, the user) ends its animation: the real value wins.
+    const double now = clock();
+    animator.prune (now);
+    auto display = view.values;
+    for (size_t i = 0; i < display.size() && animator.any(); ++i)
+    {
+        if (! animator.animating ((int) i))
+            continue;
+        const auto& s = specs[i];
+        if (std::abs (*animator.target01 ((int) i) - norm (s, view.values[i])) > 1.0e-6f)
+        {
+            animator.stop ((int) i);
+            continue;
+        }
+        if (const auto v = animator.value01 ((int) i, now))
+            display[i] = s.fromNormalised (*v);
+        if (animator.trail ((int) i, now) && std::isnan (pending[i]))
+            pending[i] = view.values[i];
+    }
+
     auto sameNaN = [] (const std::vector<float>& a, const std::vector<float>& b)
     {
         if (a.size() != b.size())
@@ -70,11 +145,10 @@ bool UiContext::refresh()
                 return false;
         return true;
     };
-    const bool changed = values != view.values || ! sameNaN (pending, view.pending) || depth != view.modDepth;
-    view.values = std::move (values);
+    const bool shownChanged = display != view.display || ! sameNaN (pending, view.pending);
+    view.display = std::move (display);
     view.pending = std::move (pending);
-    view.modDepth = std::move (depth);
-    return changed;
+    return changed || shownChanged;
 }
 
 //==============================================================================
@@ -155,7 +229,8 @@ void Knob::paint (juce::Graphics& g)
 {
     const auto& t = ctx.theme();
     const auto& s = ctx.specs[(size_t) index];
-    const float plain = (float) getValue();
+    // While a session change animates this knob, draw the in-between value; otherwise the slider's.
+    const float plain = ctx.animating (index) ? ctx.view.value (index) : (float) getValue();
     const float v = norm (s, plain);
     const bool pend = ctx.view.hasPending (index);
     const float p = pend ? norm (s, ctx.view.pending[(size_t) index]) : kNaN;
@@ -222,8 +297,16 @@ void Knob::mouseMove (const juce::MouseEvent& e)
     juce::Slider::mouseMove (e);
 }
 
+void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    ctx.stopAnimation (index);
+    juce::Slider::mouseWheelMove (e, w);
+}
+
 void Knob::mouseDown (const juce::MouseEvent& e)
 {
+    // The user wins: grabbing a knob mid-animation stops it where the value really is.
+    ctx.stopAnimation (index);
     if (e.mods.isPopupMenu())
     {
         showMenu();
@@ -234,7 +317,7 @@ void Knob::mouseDown (const juce::MouseEvent& e)
         ringSlot = ctx.routes.lastSlotFor (ctx.view.values, index);
         if (ringSlot >= 0)
         {
-            ringStartAmount = ctx.view.value (ctx.routes.slots()[(size_t) ringSlot].amount);
+            ringStartAmount = ctx.view.actual (ctx.routes.slots()[(size_t) ringSlot].amount);
             return;
         }
     }
@@ -411,7 +494,8 @@ void MenuLabel::mouseUp (const juce::MouseEvent& e)
     }
     const auto& s = ctx.specs[(size_t) index];
     juce::PopupMenu menu;
-    const int cur = (int) std::lround (ctx.view.value (index));
+    ctx.stopAnimation (index);
+    const int cur = (int) std::lround (ctx.view.actual (index));
     for (size_t i = 0; i < s.choices.size(); ++i)
         menu.addItem ((int) i + 1, s.choices[i], true, (int) i == cur);
     if (extraItems)
@@ -464,7 +548,10 @@ void OnSquare::mouseUp (const juce::MouseEvent& e)
     if (e.mods.isPopupMenu())
         showMidiLearnMenu (*this, ctx, index);
     else if (getLocalBounds().contains (e.getPosition()))
-        attachment.setValueAsCompleteGesture (isOn() ? 0.0f : 1.0f);
+    {
+        ctx.stopAnimation (index);
+        attachment.setValueAsCompleteGesture (ctx.view.actual (index) > 0.5f ? 0.0f : 1.0f);
+    }
 }
 
 //==============================================================================
@@ -516,7 +603,10 @@ void ToggleCell::mouseUp (const juce::MouseEvent& e)
     if (e.mods.isPopupMenu())
         showMidiLearnMenu (*this, ctx, index);
     else if (getLocalBounds().contains (e.getPosition()))
-        attachment.setValueAsCompleteGesture (ctx.view.value (index) > 0.5f ? 0.0f : 1.0f);
+    {
+        ctx.stopAnimation (index);
+        attachment.setValueAsCompleteGesture (ctx.view.actual (index) > 0.5f ? 0.0f : 1.0f);
+    }
 }
 
 //==============================================================================

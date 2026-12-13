@@ -2,6 +2,7 @@
 
 #include "ai/listen/AnalysisListener.h"
 #include "plugin/PluginProcessor.h"
+#include "ui/ControlAnimator.h"
 #include "ui/ModRoutes.h"
 
 namespace autosynth::ui
@@ -72,6 +73,25 @@ void EditorSession::setDark (bool dark, bool persist)
     if (persist)
         prefs.save();
     sendChangeMessage();
+}
+
+void EditorSession::setReduceMotion (bool reduce, bool persist)
+{
+    prefs.reduceMotion = reduce;
+    if (persist)
+        prefs.save();
+    sendChangeMessage();
+}
+
+void EditorSession::refreshSystemMotion()
+{
+    systemReduceMotion = systemPrefersReducedMotion();
+}
+
+void EditorSession::valuesJumped()
+{
+    if (onValuesJumped)
+        onValuesJumped();
 }
 
 //==============================================================================
@@ -291,6 +311,7 @@ bool EditorSession::apply()
         return false;
     currentStage = Stage::Applied;
     edited = true;
+    valuesJumped();
     sendChangeMessage();
     return true;
 }
@@ -313,6 +334,7 @@ void EditorSession::undo()
     if (aiSession != nullptr && aiSession->proposals().undo())
     {
         currentStage = Stage::Reverted;
+        valuesJumped();
         sendChangeMessage();
     }
 }
@@ -323,6 +345,7 @@ void EditorSession::redo()
     {
         currentStage = Stage::Applied;
         edited = true;
+        valuesJumped();
         sendChangeMessage();
     }
 }
@@ -344,7 +367,10 @@ bool EditorSession::isB() const { return aiSession == nullptr || aiSession->prop
 void EditorSession::selectAB (bool b)
 {
     if (aiSession != nullptr && aiSession->proposals().selectAB (b ? ai::ProposalController::Slot::B : ai::ProposalController::Slot::A))
+    {
+        valuesJumped();
         sendChangeMessage();
+    }
 }
 
 void EditorSession::startAudition()

@@ -85,6 +85,17 @@ SettingsPanel::SettingsPanel (UiContext& c) : ctx (c)
     };
     for (auto* b : { save.get(), remove.get(), done.get() })
         addAndMakeVisible (b);
+
+    animate = makeButton ("Animate");
+    reduce = makeButton ("Reduce motion");
+    for (auto* b : { animate.get(), reduce.get() })
+    {
+        b->setClickingTogglesState (true);
+        b->getProperties().set ("noBorder", true);
+        addAndMakeVisible (b);
+    }
+    animate->onClick = [this] { ctx.session.setReduceMotion (false); update(); };
+    reduce->onClick = [this] { ctx.session.setReduceMotion (true); update(); };
     update();
 }
 
@@ -147,6 +158,8 @@ void SettingsPanel::update()
     const bool isMock = ctx.session.settings().provider.kind == "mock";
     claude->setToggleState (! isMock, juce::dontSendNotification);
     mock->setToggleState (isMock, juce::dontSendNotification);
+    animate->setToggleState (! ctx.session.reduceMotion(), juce::dontSendNotification);
+    reduce->setToggleState (ctx.session.reduceMotion(), juce::dontSendNotification);
     if (! model.hasKeyboardFocus (true))
         model.setText (ctx.session.settings().provider.model, false);
     model.applyColourToAllText (ctx.theme().ink);
@@ -185,6 +198,14 @@ void SettingsPanel::resized()
     remove->setBounds (br.removeFromLeft (110));
     r.removeFromTop (12);
     messageArea = r.removeFromTop (40);
+    r.removeFromTop (12);
+    motionLabel = r.removeFromTop (16);
+    r.removeFromTop (6);
+    auto ms = r.removeFromTop (32);
+    animate->setBounds (ms.getX() + 1, ms.getY() + 1, 120, 30);
+    reduce->setBounds (ms.getX() + 122, ms.getY() + 1, 120, 30);
+    r.removeFromTop (8);
+    motionNote = r.removeFromTop (36);
 }
 
 void SettingsPanel::paint (juce::Graphics& g)
@@ -202,13 +223,20 @@ void SettingsPanel::paint (juce::Graphics& g)
     g.drawText ("Provider", providerLabel, juce::Justification::centredLeft, false);
     g.drawText ("Model", modelLabel, juce::Justification::centredLeft, false);
     g.drawText ("Anthropic API key (your own)", keyLabel, juce::Justification::centredLeft, false);
+    g.drawText ("Motion", motionLabel, juce::Justification::centredLeft, false);
     g.setColour (t.ink);
     g.drawRect (claude->getBounds().getUnion (mock->getBounds()).expanded (1), 1);
     g.fillRect (mock->getX() - 1, mock->getY(), 1, mock->getHeight());
+    g.drawRect (animate->getBounds().getUnion (reduce->getBounds()).expanded (1), 1);
+    g.fillRect (reduce->getX() - 1, reduce->getY(), 1, reduce->getHeight());
 
     g.setFont (fonts::barlow (12.0f));
     g.setColour (t.muted);
     g.drawFittedText (keyStatus(), statusArea, juce::Justification::centredLeft, 2);
+    g.drawFittedText (ctx.session.reduceMotionFollowsSystem()
+                          ? juce::String ("Knobs glide to new values after Apply, Undo and A/B. Following the system's Reduce motion setting.")
+                          : juce::String ("Knobs glide to new values after Apply, Undo and A/B, or jump with Reduce motion."),
+                      motionNote, juce::Justification::topLeft, 2);
     g.setColour (t.text2);
     g.drawFittedText (message, messageArea, juce::Justification::topLeft, 2);
     g.setColour (t.muted);

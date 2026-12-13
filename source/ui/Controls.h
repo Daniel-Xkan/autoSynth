@@ -6,6 +6,7 @@
 // undo gestures and the AI all see the same values.
 
 #include "params/ParamSpec.h"
+#include "ui/ControlAnimator.h"
 #include "ui/EditorSession.h"
 #include "ui/ModRoutes.h"
 #include "ui/ParamLayout.h"
@@ -24,12 +25,22 @@ namespace autosynth::ui
 struct PatchView
 {
     std::vector<float> values;    // live plain values, indexed like parameterList()
-    std::vector<float> pending;   // proposed value while a proposal waits for Apply, NaN otherwise
+    std::vector<float> display;   // what controls show: `values`, or the in-between value while animating
+    std::vector<float> pending;   // proposed value while a proposal waits for Apply (or an applied
+                                  // control is still travelling to it), NaN otherwise
     std::vector<float> modDepth;  // summed modulation amount reaching each parameter (-1..1)
     bool modDragActive = false;   // a source chip is being dragged: modulatable knobs show a dotted outline
 
     bool hasPending (int i) const { return i >= 0 && i < (int) pending.size() && ! std::isnan (pending[(size_t) i]); }
-    float value (int i) const { return i >= 0 && i < (int) values.size() ? values[(size_t) i] : 0.0f; }
+    // The value to draw (animated after Apply / Undo / Redo / A/B).
+    float value (int i) const
+    {
+        if (i >= 0 && i < (int) display.size())
+            return display[(size_t) i];
+        return actual (i);
+    }
+    // The parameter's real value: for decisions (toggling, menus' ticks), never for drawing.
+    float actual (int i) const { return i >= 0 && i < (int) values.size() ? values[(size_t) i] : 0.0f; }
     // The value the control should show as "on" etc: the proposal's while one is pending.
     float shown (int i) const { return hasPending (i) ? pending[(size_t) i] : value (i); }
 };
@@ -38,6 +49,7 @@ class UiContext
 {
 public:
     UiContext (AutoSynthProcessor& p, EditorSession& s);
+    ~UiContext();
 
     AutoSynthProcessor& proc;
     EditorSession& session;
@@ -53,8 +65,18 @@ public:
     void setValue (int index, float plain);
     void applyChanges (const Changes& changes);
 
-    // Re-reads values, the pending proposal and modulation depths. Returns true if anything changed.
+    // Re-reads values, the pending proposal and modulation depths, and advances control
+    // animations. Returns true if anything changed.
     bool refresh();
+
+    // Control motion when the session moves many values at once (see ControlAnimator). The
+    // session calls back synchronously, so no frame shows the new values before the motion starts.
+    ControlAnimator animator;
+    std::function<double()> clock;  // milliseconds; tests step it
+    bool animating() const noexcept { return animator.any(); }
+    bool animating (int index) const { return animator.animating (index); }
+    // A user gesture on a control: its animation stops at once and shows the real value.
+    void stopAnimation (int index);
 
     // Navigation, wired by the editor root.
     std::function<void()> openModMatrix, openPresets, openMore, openSettings, closeOverlay;
@@ -64,7 +86,8 @@ public:
     std::function<void (const juce::String& text, bool sendNow)> askClaude;  // fills (or sends) the chat input
 
 private:
-    std::vector<float> lastPending;
+    void startAnimations (const std::vector<float>& before, const std::vector<float>& pendingBefore);
+    bool jumped = false;
 };
 
 //==============================================================================
@@ -81,6 +104,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     bool isInterestedInDragSource (const SourceDetails&) override;
     void itemDragEnter (const SourceDetails&) override;

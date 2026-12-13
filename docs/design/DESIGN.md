@@ -38,6 +38,7 @@ An 84 px strip along the bottom of the window, below an ink rule: a 160 px label
 
 ## Knob
 40 px. Hairline 270° track (rule), value arc 2 px ink, ink pointer line and centre dot. Label 11 px muted under it, value 12 px ink. Hover shows the parameter's plain-English description from the shared parameter list (the same text the AI reads). Outer arc (radius about 1.3x) carries state: red arc from current value to the proposed value while a proposal is pending (value text turns red and shows the target); blue arc for modulation depth from the current value.
+Motion (the only animation): after Apply, Undo, Redo or an A/B switch, knobs ease out to their new values over 220 ms (about the audio's parameter smoothing), drawing only; the parameters are written once. On Apply the red arc shrinks with the pointer and the red value text turns ink on arrival; blue arcs follow the pointer. Menus, toggles and on-marks switch halfway. Grabbing a knob stops its motion. Settings > Motion: Animate or Reduce motion (jump); until chosen it follows the system's Reduce motion setting.
 
 ## AI proposal flow (owner decision: changes always wait for Apply)
 1. AI replies with a short sentence and a **Proposed revision** box (red 1 px border): header "Proposed revision · N changes", a table of the biggest changes (parameter, old → new in red), then collapsed group rows (Oscillators, Sub and noise, Filter and envelopes, Modulation, FX) with "N more". Red arcs appear on every affected knob; turned-on modules show a red on-mark.

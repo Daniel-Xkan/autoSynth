@@ -805,3 +805,293 @@ TEST_CASE ("on-screen keyboard choice is saved in the plugin state", "[ui][keybo
     CHECK_FALSE (d.isKeyboardShown());
     CHECK (json.contains ("\"editor\"") == false);
 }
+
+//==============================================================================
+// Control animation: after Apply / Undo / Redo / A/B the controls glide to the new values
+// (display only), land exactly on them, stop when the user grabs them, never write parameters
+// themselves, and jump when motion is reduced.
+namespace
+{
+// Counts every value change each parameter reports (host-visible writes).
+struct WriteCounter final : juce::AudioProcessorParameter::Listener
+{
+    explicit WriteCounter (juce::AudioProcessor& p) : proc (p)
+    {
+        for (auto* param : proc.getParameters())
+            param->addListener (this);
+    }
+    ~WriteCounter() override
+    {
+        for (auto* param : proc.getParameters())
+            param->removeListener (this);
+    }
+    void parameterValueChanged (int index, float) override { ++writes[index]; }
+    void parameterGestureChanged (int, bool) override {}
+    int total() const
+    {
+        int n = 0;
+        for (const auto& [i, c] : writes)
+            n += c;
+        return n;
+    }
+    juce::AudioProcessor& proc;
+    std::map<int, int> writes;
+};
+
+// A processor with a pending scripted proposal (the pad), the editor session's motion on.
+struct ProposalFixture
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    AutoSynthProcessor proc;
+    EditorSession* session = nullptr;
+    const bool wasReduced;
+
+    ProposalFixture() : wasReduced (proc.getEditorSession().reduceMotion())
+    {
+        proc.applyPreset ({ "Init", preset::defaultValues() });
+        session = &proc.getEditorSession();
+        session->setReduceMotion (false, false);
+        session->setProviderForTesting (scripted (kPadScript), "Claude");
+        REQUIRE (session->send ("warm detuned supersaw pad, slow attack, airy"));
+        pump ([&] { return ! session->busy() && session->stage() == EditorSession::Stage::Proposed; });
+        REQUIRE (session->stage() == EditorSession::Stage::Proposed);
+    }
+    ~ProposalFixture() { session->setReduceMotion (wasReduced, false); }
+};
+
+Knob* findKnob (juce::Component& c, int param)
+{
+    if (auto* k = dynamic_cast<Knob*> (&c); k != nullptr && k->paramIndex() == param && k->isVisible())
+        return k;
+    for (auto* child : c.getChildren())
+        if (auto* k = findKnob (*child, param))
+            return k;
+    return nullptr;
+}
+
+juce::MouseEvent mouseAt (juce::Component& c, juce::Point<float> p, juce::Point<float> down, bool dragged)
+{
+    const auto now = juce::Time::getCurrentTime();
+    return { juce::Desktop::getInstance().getMainMouseSource(), p, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+             &c, &c, now, down, now, 1, dragged };
+}
+} // namespace
+
+TEST_CASE ("control animator: eases out, lands exactly, discrete values switch at the midpoint", "[ui][animation]")
+{
+    constexpr double d = ControlAnimator::kDurationMs;
+    STATIC_REQUIRE (d >= 150.0);
+    STATIC_REQUIRE (d <= 400.0);
+    CHECK (ControlAnimator::ease (0.0f) == 0.0f);
+    CHECK (ControlAnimator::ease (1.0f) == 1.0f);
+    CHECK (ControlAnimator::ease (0.5f) > 0.5f);  // ease-out: past halfway at half time
+
+    ControlAnimator a;
+    a.start (3, 0.2f, 0.8f, false, true, 1000.0);
+    a.start (4, 0.0f, 1.0f, true, true, 1000.0);
+    REQUIRE (a.count() == 2);
+    float last = 0.2f;
+    for (double t = 1000.0; t < 1000.0 + d; t += 1000.0 / 60.0)
+    {
+        const auto v = a.value01 (3, t);
+        REQUIRE (v.has_value());
+        CHECK (*v >= last);  // monotonic towards the target, never past it
+        CHECK (*v <= 0.8f);
+        last = *v;
+        CHECK (a.trail (3, t));
+        CHECK (*a.value01 (4, t) == (t - 1000.0 < d * 0.5 ? 0.0f : 1.0f));
+        CHECK (a.trail (4, t) == (t - 1000.0 < d * 0.5));
+    }
+    // Arrived: nothing more to show, the control draws the real value.
+    CHECK (! a.value01 (3, 1000.0 + d).has_value());
+    CHECK (! a.trail (3, 1000.0 + d));
+    CHECK (! a.prune (1000.0 + d));
+    CHECK (! a.any());
+
+    // No motion for no change, and none at all with reduced motion.
+    a.start (1, 0.5f, 0.5f, false, false, 0.0);
+    CHECK (! a.any());
+    a.start (1, 0.1f, 0.9f, false, false, 0.0);
+    a.setReduceMotion (true);
+    CHECK (! a.any());
+    a.start (1, 0.1f, 0.9f, false, false, 0.0);
+    CHECK (! a.any());
+}
+
+TEST_CASE ("apply animates the controls, writes each parameter once and lands exactly", "[ui][animation][session]")
+{
+    ProposalFixture f;
+    auto& s = *f.session;
+    UiContext ctx (f.proc, s);
+    double now = 5000.0;
+    ctx.clock = [&] { return now; };
+    ctx.refresh();
+
+    const int cutoff = idx ("filter1_cutoff"), osc2 = idx ("osc2_enable"), voices = idx ("osc1_unison_voices");
+    const float before = ctx.view.value (cutoff);
+    REQUIRE (ctx.view.hasPending (cutoff));
+    const auto changes = s.pending()->changes;
+
+    WriteCounter counter (f.proc);
+    REQUIRE (s.apply());
+    // The session wrote every value at once; the hook started the motion before any repaint.
+    const int writesAtApply = counter.total();
+    CHECK (writesAtApply > 0);
+    CHECK (ctx.animating());
+    CHECK (ctx.animating (cutoff));
+    CHECK (ctx.view.actual (cutoff) == Catch::Approx (3100.0f));
+    CHECK (ctx.view.value (cutoff) == Catch::Approx (before));
+    CHECK (ctx.view.hasPending (cutoff));  // the red marker stays until the knob arrives
+    CHECK (ctx.view.value (osc2) < 0.5f);  // discrete: still off before the midpoint
+
+    // Halfway: in between, eased out (past the linear midpoint in normalised terms).
+    now += ControlAnimator::kDurationMs * 0.5;
+    ctx.refresh();
+    const auto& cs = parameterList()[(size_t) cutoff];
+    const float mid01 = cs.toNormalised (ctx.view.value (cutoff));
+    const float from01 = cs.toNormalised (before), to01 = cs.toNormalised (3100.0f);
+    CHECK (std::abs (mid01 - from01) > 0.5f * std::abs (to01 - from01));
+    CHECK (std::abs (mid01 - to01) > 0.0f);
+    CHECK (ctx.view.hasPending (cutoff));
+    CHECK (ctx.view.value (osc2) > 0.5f);  // switched at the midpoint, red marker gone
+    CHECK (! ctx.view.hasPending (osc2));
+
+    // Step frames to the end: every control lands exactly on the applied value.
+    for (int frame = 0; frame < 20; ++frame)
+    {
+        now += 1000.0 / 60.0;
+        ctx.refresh();
+    }
+    CHECK (! ctx.animating());
+    CHECK (ctx.view.display == ctx.view.values);
+    CHECK (ctx.view.value (cutoff) == ctx.view.actual (cutoff));
+    CHECK (ctx.view.value (voices) == ctx.view.actual (voices));
+    for (const auto& c : changes)
+    {
+        CHECK (! ctx.view.hasPending (c.index));
+        CHECK (ctx.view.value (c.index) == Catch::Approx (c.newValue).margin (1.0e-4));
+    }
+    // The animation wrote nothing: each changed parameter was written exactly once, by Apply.
+    CHECK (counter.total() == writesAtApply);
+    for (const auto& [i, n] : counter.writes)
+        CHECK (n == 1);
+
+    // One undo step for the Apply; Undo animates back, again with one write per parameter.
+    counter.writes.clear();
+    REQUIRE (s.canUndo());
+    s.undo();
+    CHECK (! s.canUndo());
+    CHECK (ctx.animating (cutoff));
+    CHECK (! ctx.view.hasPending (cutoff));  // no proposal marker when going back
+    CHECK (ctx.view.value (cutoff) == Catch::Approx (3100.0f));
+    now += ControlAnimator::kDurationMs;
+    ctx.refresh();
+    CHECK (! ctx.animating());
+    CHECK (ctx.view.value (cutoff) == before);
+    for (const auto& [i, n] : counter.writes)
+        CHECK (n == 1);
+
+    // Redo and A/B animate the same way.
+    s.redo();
+    CHECK (ctx.animating (cutoff));
+    now += ControlAnimator::kDurationMs;
+    ctx.refresh();
+    CHECK (ctx.view.value (cutoff) == Catch::Approx (3100.0f));
+    s.selectAB (false);
+    CHECK (ctx.animating (cutoff));
+    now += ControlAnimator::kDurationMs;
+    ctx.refresh();
+    CHECK (ctx.view.value (cutoff) == before);
+}
+
+TEST_CASE ("a value that moves mid-animation wins over the animation", "[ui][animation]")
+{
+    ProposalFixture f;
+    UiContext ctx (f.proc, *f.session);
+    double now = 0.0;
+    ctx.clock = [&] { return now; };
+    const int cutoff = idx ("filter1_cutoff");
+    REQUIRE (f.session->apply());
+    REQUIRE (ctx.animating (cutoff));
+    now += 40.0;
+    // Host automation (or MIDI) moves the cutoff: the knob shows it at once.
+    f.proc.setParameterValueByIndex (cutoff, 500.0f);
+    ctx.refresh();
+    CHECK (! ctx.animating (cutoff));
+    CHECK (ctx.view.value (cutoff) == Catch::Approx (500.0f));
+    CHECK (ctx.animating());  // the others keep going
+}
+
+TEST_CASE ("grabbing a knob mid-animation stops it and the user's drag wins", "[ui][animation][editor]")
+{
+    ProposalFixture f;
+    f.proc.prepareToPlay (48000.0, 256);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (f.proc.createEditor());
+    auto& root = dynamic_cast<AutoSynthEditor&> (*ed).root();
+    auto& ctx = root.context();
+    double now = 0.0;
+    ctx.clock = [&] { return now; };
+    root.refresh (true);
+
+    const int cutoff = idx ("filter1_cutoff");
+    auto* knob = findKnob (root, cutoff);
+    REQUIRE (knob != nullptr);
+
+    WriteCounter counter (f.proc);
+    REQUIRE (f.session->apply());
+    now += 50.0;
+    root.refresh();
+    REQUIRE (ctx.animating (cutoff));
+    const float target = ctx.view.actual (cutoff);
+    CHECK (ctx.view.value (cutoff) != Catch::Approx (target));
+    // The knob paints mid-animation (in-between value, shrinking red marker).
+    CHECK (knob->createComponentSnapshot (knob->getLocalBounds()).isValid());
+
+    const juce::Point<float> down (32.0f, 20.0f), moved (32.0f, -20.0f);
+    knob->mouseDown (mouseAt (*knob, down, down, false));
+    CHECK (! ctx.animating (cutoff));
+    CHECK (ctx.view.value (cutoff) == ctx.view.actual (cutoff));
+    CHECK (ctx.animating());  // other controls keep going
+    knob->mouseDrag (mouseAt (*knob, moved, down, true));
+    knob->mouseUp (mouseAt (*knob, moved, down, true));
+    root.refresh();
+    CHECK (ctx.view.actual (cutoff) > target);  // dragged up from the real value
+    CHECK (ctx.view.value (cutoff) == ctx.view.actual (cutoff));
+    CHECK (! ctx.animating (cutoff));
+
+    // The rest land; nothing but Apply and the user's drag wrote parameters.
+    now += ControlAnimator::kDurationMs;
+    root.refresh();
+    CHECK (! ctx.animating());
+    for (const auto& [i, n] : counter.writes)
+        if (i != cutoff)  // the user's drag writes the cutoff as often as it moves
+            CHECK (n == 1);
+}
+
+TEST_CASE ("reduced motion: controls jump to the new values", "[ui][animation][settings]")
+{
+    ProposalFixture f;
+    auto& s = *f.session;
+    UiContext ctx (f.proc, s);
+    double now = 0.0;
+    ctx.clock = [&] { return now; };
+    s.setReduceMotion (true, false);
+    CHECK (s.reduceMotion());
+    CHECK (! s.reduceMotionFollowsSystem());
+    const int cutoff = idx ("filter1_cutoff");
+    REQUIRE (s.apply());
+    CHECK (! ctx.animating());
+    CHECK (ctx.view.value (cutoff) == Catch::Approx (3100.0f));
+    CHECK (! ctx.view.hasPending (cutoff));
+    s.undo();
+    CHECK (! ctx.animating());
+
+    // The choice round-trips through the UI preferences; unset follows the system.
+    const auto file = juce::File::createTempFile ("json");
+    UiPrefs p;
+    CHECK (! UiPrefs::load (file).reduceMotion.has_value());
+    p.reduceMotion = true;
+    REQUIRE (p.save (file));
+    CHECK (UiPrefs::load (file).reduceMotion == std::optional<bool> (true));
+    file.deleteFile();
+}
