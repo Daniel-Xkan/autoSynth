@@ -16,6 +16,14 @@ struct TableView
 
     const float* base = nullptr;
     int numFrames = 0;
+    bool step = false;  // nearest frame instead of a crossfade between the two nearest
+
+    // While a new table replaces this one, the old table fades out (no click): `fadeFrom`
+    // (same layout, `fadeFrames` frames) is mixed in with weight `fadeMix` (0 = none).
+    const float* fadeFrom = nullptr;
+    int fadeFrames = 0;
+    bool fadeStep = false;
+    float fadeMix = 0.0f;
 
     bool valid() const noexcept { return base != nullptr && numFrames > 0; }
 
@@ -27,18 +35,29 @@ struct TableView
     // Reads at `position` (0..1 morph across frames) and `phase` (0..1) with linear interpolation.
     float read (int level, float position, float phase) const noexcept
     {
+        const float s = readTable (base, numFrames, step, level, position, phase);
+        if (fadeFrom == nullptr || fadeMix <= 0.0f)
+            return s;
+        return s + fadeMix * (readTable (fadeFrom, fadeFrames, fadeStep, level, position, phase) - s);
+    }
+
+    static float readTable (const float* b0, int frames, bool stepped, int level, float position, float phase) noexcept
+    {
         const float p = phase * (float) kFrameSize;
         const int i = std::min ((int) p, kFrameSize - 1);
         const float pf = p - (float) i;
-        if (numFrames < 2)
+        const float* levelBase = b0 + (size_t) (level * frames) * kStride;
+        if (frames < 2)
+            return levelBase[i] + pf * (levelBase[i + 1] - levelBase[i]);
+        const float f = position * (float) (frames - 1);
+        if (stepped)
         {
-            const float* a = frame (level, 0);
+            const float* a = levelBase + (size_t) std::clamp ((int) (f + 0.5f), 0, frames - 1) * kStride;
             return a[i] + pf * (a[i + 1] - a[i]);
         }
-        const float f = position * (float) (numFrames - 1);
-        const int f0 = std::clamp ((int) f, 0, numFrames - 2);
+        const int f0 = std::clamp ((int) f, 0, frames - 2);
         const float ff = f - (float) f0;
-        const float* a = frame (level, f0);
+        const float* a = levelBase + (size_t) f0 * kStride;
         const float* b = a + kStride;
         const float sa = a[i] + pf * (a[i + 1] - a[i]);
         const float sb = b[i] + pf * (b[i + 1] - b[i]);

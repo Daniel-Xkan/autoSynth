@@ -122,6 +122,9 @@ public:
     void refreshProvider();
     juce::String providerLabel() const;  // "Claude", "Offline mock"
     juce::String providerProblem() const { return problem; }  // why sending will fail, empty if ready
+    // The model behind the chat, for one-off requests outside the conversation (the wavetable
+    // editor's "Describe with Claude"). Thread-safe to call send() on from a worker thread.
+    ai::LlmProvider& llm() { session(); return *provider; }
     // Replaces the provider behind the session (tests and the snapshot tool use scripted ones).
     void setProviderForTesting (std::shared_ptr<ai::LlmProvider> p, const juce::String& label);
 

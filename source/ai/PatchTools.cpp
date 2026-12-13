@@ -322,7 +322,9 @@ std::vector<ToolDefinition> PatchToolbox::definitions (const PresetLibrary* pres
                            {}) });
 
     d.push_back ({ "load_wavetable",
-                   "Selects the wavetable of an oscillator (and turns the oscillator on). Optionally sets the morph position.",
+                   "Selects the wavetable of an oscillator (and turns the oscillator on). Optionally sets the morph position. "
+                   "\"User\" plays the oscillator's own table; get_patch lists each one's name and description under "
+                   "user_wavetables.",
                    schema ({ { "oscillator", prop ("integer", "1, 2 or 3.") },
                              { "wavetable", makeObject ({ { "type", "string" }, { "enum", [] {
                                                               juce::Array<juce::var> a;
@@ -395,9 +397,26 @@ ToolOutcome PatchToolbox::getPatch (const juce::var& input) const
         mods.add (route);
     }
 
+    auto result = makeObject ({ { "values", juce::var (vals) }, { "modulation", mods },
+                                { "note", includeDefaults ? "all values listed" : "parameters not listed are at their default" } });
+    juce::Array<juce::var> tables;
+    for (int k = 0; k < kNumOscillators; ++k)
+    {
+        const auto& t = userTables[(size_t) k];
+        if (t.frames <= 0)
+            continue;
+        if (filter.isNotEmpty() && ! ("osc" + juce::String (k + 1)).startsWithIgnoreCase (filter)
+            && ! juce::String ("Oscillator " + juce::String (k + 1)).equalsIgnoreCase (filter) && ! filter.equalsIgnoreCase ("wavetables"))
+            continue;
+        auto entry = makeObject ({ { "oscillator", k + 1 }, { "name", t.name }, { "frames", t.frames } });
+        if (t.description.isNotEmpty())
+            entry.getDynamicObject()->setProperty ("description", t.description);
+        tables.add (entry);
+    }
+    if (! tables.isEmpty())
+        result.getDynamicObject()->setProperty ("user_wavetables", tables);  // wavetable "User" plays these
     ToolOutcome o;
-    o.result = resultJson (makeObject ({ { "values", juce::var (vals) }, { "modulation", mods },
-                                         { "note", includeDefaults ? "all values listed" : "parameters not listed are at their default" } }));
+    o.result = resultJson (result);
     return o;
 }
 
@@ -612,10 +631,33 @@ ToolOutcome PatchToolbox::loadWavetable (const juce::var& input)
     ToolOutcome o;
     juce::var applied;
     juce::String error;
-    if (! setChecked (wtIndex, input.getProperty ("wavetable", {}), applied, o.adjustments, error))
+    auto requested = input.getProperty ("wavetable", {});
+    const int oscIndex = (int) std::lround (d) - 1;
+    const auto& own = userTables[(size_t) oscIndex];
+    const auto userChoice = juce::String (choices::wavetables().back());
+    juce::String ownName;
+    if (requested.isString())
+    {
+        const auto asked = requested.toString().trim();
+        if (own.frames > 0 && asked.equalsIgnoreCase (own.name.trim()) && ! asked.equalsIgnoreCase (userChoice))
+        {
+            requested = userChoice;
+            ownName = own.name;
+        }
+        else if (asked.equalsIgnoreCase (userChoice) && own.frames > 0)
+            ownName = own.name;
+        else
+            for (int k = 0; k < kNumOscillators; ++k)
+                if (k != oscIndex && userTables[(size_t) k].frames > 0 && asked.equalsIgnoreCase (userTables[(size_t) k].name.trim()))
+                    return errorOutcome ("\"" + asked + "\" belongs to oscillator " + juce::String (k + 1)
+                                         + "; each oscillator plays only its own user table");
+    }
+    if (! setChecked (wtIndex, requested, applied, o.adjustments, error))
         return errorOutcome ("wavetable: " + error);
 
     auto result = makeObject ({ { "wavetable", applied } });
+    if (ownName.isNotEmpty())
+        result.getDynamicObject()->setProperty ("table", ownName);
     const auto pos = input.getProperty ("position", {});
     if (! pos.isVoid())
     {

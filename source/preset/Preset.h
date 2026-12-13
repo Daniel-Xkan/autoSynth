@@ -10,8 +10,11 @@
 // missing ids take their default value.
 //
 // Imported user wavetables are embedded so a preset reloads without the original file:
-//   "user_wavetables": { "osc1": { "name": "Growl", "frame_size": 2048, "num_frames": 64,
+//   "user_wavetables": { "osc1": { "name": "Growl", "description": "Bright saw that turns hollow",
+//                                  "between_frames": "step", "frame_size": 2048, "num_frames": 64,
 //                                  "encoding": "float32le-base64", "data": "<base64>" } }
+// "description" (plain English, read by the AI) and "between_frames" ("crossfade" when absent,
+// "step" or "spectral") come from the wavetable editor; older presets without them still load.
 // Only oscillators with an imported table are listed; loading a preset without a table for
 // an oscillator clears that oscillator's table.
 

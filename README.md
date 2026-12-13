@@ -69,6 +69,17 @@ The Catch2 suite (`tests/`) covers:
 - **Presets with an embedded wavetable**: JSON and plugin-state round trips restore the table
   bit-exactly and render identical audio; a preset without tables clears them; a damaged entry
   is reported and ignored.
+- **Wavetable editor** (`WavetableEditorTests.cpp`): snap and stroke maths (freehand, line,
+  curve points and bend handles, fitting a curve to a drawn shape); partials of a sine and the
+  frame -> partials -> frame round trip; every shaping tool; frames, selection and undo;
+  in-between frames (crossfade and spectral); audio slicing at a fixed size and pitch-detected on a
+  known tone (130.81 Hz found, one saw cycle per frame) and loading any audio file; presets and
+  plugin state keep an edited table with its name, description and between-frames mode (older
+  presets still load); step / spectral playback and incremental rebuilds; live swaps fade without a
+  click and without audio-thread allocation; Cancel restores the previous table and Done keeps the
+  edits; export to `.wav` imports back; the AI reads table names and descriptions and picks a table
+  by name; "Describe with Claude" sends one small request; the editor opens in both themes and every
+  mode.
 - **Per-voice modulation**: with Per Voice distortion (and for per-note modulation of the master
   volume) two overlapping notes render exactly as the sum of each note alone, while Global
   distortion does not; a near-silent new note does not take over a global effect's modulation;

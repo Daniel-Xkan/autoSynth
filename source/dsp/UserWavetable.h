@@ -20,6 +20,8 @@ namespace autosynth
 struct WavetableData
 {
     juce::String name;
+    juce::String description;  // plain English, written by the user or Claude; read by the AI
+    int betweenFrames = 0;     // how the oscillator moves between frames: 0 crossfade, 1 step, 2 spectral
     int numFrames = 0;
     std::vector<float> samples;  // numFrames * TableView::kFrameSize
 
@@ -27,7 +29,8 @@ struct WavetableData
     {
         return numFrames > 0 && samples.size() == (size_t) numFrames * (size_t) TableView::kFrameSize;
     }
-    bool operator== (const WavetableData& o) const { return name == o.name && numFrames == o.numFrames && samples == o.samples; }
+    bool sameSound (const WavetableData& o) const { return numFrames == o.numFrames && betweenFrames == o.betweenFrames && samples == o.samples; }
+    bool operator== (const WavetableData& o) const { return name == o.name && description == o.description && sameSound (o); }
 };
 
 class UserWavetable
@@ -38,13 +41,26 @@ public:
 
     // Builds the band-limited mip levels. Returns nullptr if `data` is not valid.
     static std::unique_ptr<UserWavetable> create (WavetableData data);
+    // Same, reusing the mip levels of `previous` for every frame not listed in `changedFrames`
+    // (live editing: only the frames being drawn are rebuilt). Falls back to a full build when
+    // the frame count or the between-frames mode differ.
+    static std::unique_ptr<UserWavetable> createIncremental (WavetableData data, const UserWavetable* previous,
+                                                             const std::vector<int>& changedFrames);
 
     const WavetableData& source() const noexcept { return src; }
-    TableView view() const noexcept { return { mips.data(), src.numFrames }; }
+    TableView view() const noexcept { return { mips.data(), playedFrames, src.betweenFrames == 1 }; }
+    // Name and description only (no rebuild); message thread, the audio thread never reads them.
+    void setInfo (const juce::String& name, const juce::String& description) { src.name = name; src.description = description; }
+
+    // Spectral mode plays up to this many generated steps between each pair of source frames
+    // (fewer for long tables, so a table never holds much more than 256 played frames).
+    static constexpr int kSpectralSteps = 8;
 
 private:
     UserWavetable() = default;
+    void buildFrame (int playedFrame, const float* samples);
     WavetableData src;
+    int playedFrames = 0;     // frames in `mips` (more than src.numFrames in spectral mode)
     std::vector<float> mips;  // [level][frame][kStride]
 };
 

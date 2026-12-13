@@ -62,6 +62,9 @@ level graph on its own thread with a separate processor instance.
 - `build/autosynth_ui_snapshot --out snaps` renders every state in both themes to PNGs
   (`main-keys` is the main window with the on-screen keyboard).
 - No MIDI keyboard? The standalone shows the on-screen keyboard: click the editor, press A to K.
+- Wavetable editor: click OSC 1's stacked frames, draw with Curve / Line / Freehand, hold
+  "Hold to play C3" to hear it, try Harmonics and From audio (drop any audio file), then Cancel or
+  Done. `wavetable-draw`, `-harmonics` and `-audio` in the snapshot tool show it.
 
 ## Engine upgrades in the editor
 - **User wavetables**: each oscillator's wavetable menu ends with *Import wavetable...* (a `.wav`,
@@ -70,6 +73,31 @@ level graph on its own thread with a separate processor instance.
   "User", the menu shows the table's name and the wavetable view draws its frames.
 - **Voices and glide** (mode, polyphony, voice priority, glide time, slope, per-octave, always): click Voices or Glide in the header for a pop-over.
 - **Oversampling**: header menu. **Distortion mode**: Distortion panel.
+
+## Wavetable editor
+Design: [design/wavetable-editor/WAVETABLE_EDITOR.md](design/wavetable-editor/WAVETABLE_EDITOR.md),
+screenshots in `design/wavetable-editor/screenshots/`. Open it from an oscillator: the wavetable
+menu's *Edit wavetable...*, or click the oscillator's stacked frames. It covers the whole window
+(the on-screen keyboard stays below it when shown).
+- Code: `source/wavetable/` (no UI: `FrameDsp` partials, shaping tools and starting shapes;
+  `WavetableDocument` frames, selection and undo; `AudioSlicer` audio to frames, with YIN pitch
+  from the analysis library in `PitchDetect.cpp`), `source/ui/draw/` (the reusable drawing tools:
+  `DrawMath` and `DrawCanvas`, freehand / line / curve with snap, meant for a drawable LFO too) and
+  `source/ui/wavetable/` (`WavetableEditSession` links the document to an oscillator;
+  `WavetableEditor` and `WavetablePanels` are the screen).
+- Live sound: the first edit switches the oscillator to "User"; changes are pushed about 30 times
+  a second, rebuilding only the frames that changed (`UserWavetable::createIncremental`), on the
+  message thread. `SynthEngine` takes the new table at the next block and fades the old one out
+  over 20 ms (no click, no allocation on the audio thread); old tables are freed only once the
+  audio thread no longer lists them as playing or fading. **Cancel** puts back the table and the
+  wavetable choice from when the editor opened; **Done**, "← OSC n", Esc or closing the window
+  keep the edits.
+- Between frames: Crossfade (default), Step (nearest frame) and Spectral (at build time, up to 8
+  frames generated between each pair by blending the levels and phases of every partial, so the
+  oscillator crossfades through them). Saved with the table.
+- Frame model for later engines: frames are plain 2048-sample vectors (`WavetableDocument::frame`)
+  and `wt::analyse` gives levels and phases of partials 1 to 1024, so a spectral morph engine can
+  read either.
 
 ## Reference audio and listening (phase 4)
 *Reference audio* in the chat input picks a `.wav` for the AI to match

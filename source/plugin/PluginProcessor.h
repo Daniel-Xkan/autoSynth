@@ -62,6 +62,11 @@ public:
     bool loadUserWavetableFile (int oscillator, const juce::File& file, juce::String& error);
     // Installs already-decoded frames (returns false if `data` is not a valid table).
     bool setUserWavetable (int oscillator, WavetableData data);
+    // Live editing: rebuilds only `changedFrames` (the rest is copied from the current table)
+    // and swaps the table in with a short crossfade on the audio thread.
+    bool updateUserWavetable (int oscillator, WavetableData data, const std::vector<int>& changedFrames);
+    // Renames / re-describes the current table without rebuilding it.
+    void setUserWavetableInfo (int oscillator, const juce::String& name, const juce::String& description);
     void clearUserWavetable (int oscillator);
     // The table currently loaded into an oscillator, or nullptr.
     const WavetableData* getUserWavetable (int oscillator) const;
