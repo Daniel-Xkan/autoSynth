@@ -80,6 +80,20 @@ The Catch2 suite (`tests/`) covers:
   edits; export to `.wav` imports back; the AI reads table names and descriptions and picks a table
   by name; "Describe with Claude" sends one small request; the editor opens in both themes and every
   mode.
+- **Batch 3 features** (`Batch3FeatureTests.cpp`): FM between oscillators adds the expected
+  sidebands and stays harmonic; at full depth on C7 the inharmonic (aliased) share stays under
+  -40 dB; ring modulation makes the sum and difference tones and removes the carrier; hard sync
+  locks a detuned, bright oscillator to the master's pitch with the inharmonic share under -30 dB
+  at 880 Hz (unsynced it is not periodic); cross-modulation loops render without blowing up;
+  microtuning maps a known `.scl` (with and without a `.kbm`) and a `.tun` file to the expected
+  frequencies, bad files are rejected and the tuning survives preset and plugin-state round trips;
+  the multiband compressor's band split sums flat when neutral, pushes a loud band down, lifts a
+  quiet band up (capped) without pumping silence into noise, and its band gain trims a band;
+  single mode ignores the multiband controls; drawn LFO shapes evaluate the drawn curve, round-trip
+  in presets (older presets still load) and the AI reads their names; Perlin and Lorenz LFOs are
+  bounded, smooth and deterministic for a seed; reverb modulation changes the tail and stays
+  stable, the shelves cut what they should; and the new features keep `processBlock`
+  allocation-free.
 - **Per-voice modulation**: with Per Voice distortion (and for per-note modulation of the master
   volume) two overlapping notes render exactly as the sum of each note alone, while Global
   distortion does not; a near-silent new note does not take over a global effect's modulation;
@@ -144,7 +158,7 @@ build/autosynth_ai --reference clip.wav "make it sound like this"  # close the g
 
 ## The parameter list (single source of truth)
 
-All 240 parameters are defined once in [`source/params/ParameterList.cpp`](source/params/ParameterList.cpp).
+All 693 parameters are defined once in [`source/params/ParameterList.cpp`](source/params/ParameterList.cpp).
 The JUCE parameters (and therefore host automation), the preset format, the engine's lookups and
 the JSON export are all generated from that list. The future UI and the AI controller should read
 [`params/parameters.json`](params/parameters.json), regenerated with:
@@ -202,14 +216,16 @@ before base64 (a full 256-frame table is about 2.8 MB of JSON).
 | Section | What it does |
 |---------|--------------|
 | Oscillators 1–3 | Wavetable oscillators with 8 built-in tables generated in code (Basic Shapes, Pulse Width, Harmonic Sweep, Vocal Formants, Hard Sync, FM Bells, Organ Drawbars, Digital Steps), 32 frames each, band-limited with 11 FFT mip levels, plus "User": a table imported from a file into that oscillator (1–256 frames, same mip levels). Wavetable position (morph), warp modes (Bend, Squeeze, Sync, Mirror, Quantize, FM, Formant, Pulse), octave/semitone/fine, level, pan, start phase and phase randomness, and a destination (Filter 1, Filter 2, both, or direct out). |
+| Oscillator FM / RM / sync | Each oscillator can be phase-modulated (FM) and ring-modulated (RM) by another oscillator, the sub or the noise, with an amount each, and hard-synced to another oscillator. The voice renders the oscillators in dependency order (a loop uses the previous block's signal). FM depth is capped per note so the sidebands stay under Nyquist (Carson's rule plus a margin) and the table is read from a darker mip level; hard sync restarts the slave at the master's sub-sample restart point with polyBLEP (step) and polyBLAMP (corner) corrections, one sample late. |
+| Microtuning | Scala `.scl` (with an optional `.kbm` keyboard mapping) and AnaMark `.tun` files, plus built-ins (Just Intonation, Pythagorean, Werckmeister III, 19-EDO, 24-EDO). The tuning becomes a note → pitch table in the voices (glide, bend, transpose and master tune still work); it is stored in the preset and chosen from the voice settings pop-over. The AI reads the tuning's name. |
 | Unison | Up to 16 voices per oscillator with detune, stereo spread and centre/side blend (power-normalised). Stack styles (Normal, Octave, Two Octaves, Power Chord, Power Chord x2, Major/Minor Chord, Harmonics, Odd Harmonics, Centre Down 1/2 Oct) put the voices on intervals; detune power bunches the detune near the centre or pushes it to the outer voices; frame spread spreads the voices' wavetable positions. |
 | Sub / Noise | Sub oscillator (sine, triangle, square, saw; −3..0 octaves, polyBLEP) and white/pink noise, each routable like the oscillators. |
 | Filters 1–2 | Low-pass, high-pass, band-pass (12/24 dB), notch, comb (+/−), formant (A-E-I-O-U morph), Blend 12/24 (one continuous Blend knob sweeps low-pass → band-pass → high-pass) and Notch Spread (two notches a Spread of 0–3 octaves either side of the cutoff). Cutoff, resonance, drive, key tracking, mix. Parallel or series routing. Per-voice, stereo. |
 | Envelopes 1–4 | DAHDSR (delay, attack, hold, decay, sustain, release) with an overall curve plus separate attack, decay and release curves; Envelope 1 is the amplitude envelope. |
-| LFOs 1–4 | Sine, triangle, saw up/down, square, sample & hold, smooth random; Hz or tempo-synced; trigger modes Free, Retrigger, One-shot (one cycle, then holds), Sustain (one cycle, holds while the key is down, finishes on release) and Loop (loops after the first cycle from the start phase); delay before start; smoothing; start phase; fade-in. |
+| LFOs 1–4 | Sine, triangle, saw up/down, square, sample & hold, smooth random, Perlin (smooth wandering noise), Lorenz (chaotic attractor), the drawn presets Duck, Pluck, Ramp Exp, Steps 4 and Bounce, and Custom: a shape drawn in the LFO editor (points with a curve per segment, drawn with the wavetable editor's tools: freehand, line, curve, snap), saved in the preset; Hz or tempo-synced; trigger modes Free, Retrigger, One-shot (one cycle, then holds), Sustain (one cycle, holds while the key is down, finishes on release) and Loop (loops after the first cycle from the start phase); delay before start; smoothing; start phase; fade-in. |
 | Mod matrix | 64 slots of source → destination × amount. Sources: Env 1–4, LFO 1–4, velocity, note, mod wheel, pitch bend, aftertouch, per-note random, Macro 1–4, note in octave, stereo (+1 left, −1 right), slide (CC74, MPE-style), lift (release velocity). Destinations: every parameter marked `modulatable` (176 of them). Each slot can be scaled by a second source, shaped by a power curve and made bipolar; the result adds to the destination's normalised knob position. |
 | Oversampling | Voices (oscillators, sub, noise, filters) and the distortion run at 1x, 2x or 4x the host rate, then a half-band FIR decimator brings the sum back. |
-| Effects | Distortion (soft, hard, sine fold, tube, bitcrush, linear fold, downsample; Global or Per Voice; optional low/band/high-pass filter before or after), Compressor, Chorus, Flanger (rate or tempo sync, depth, delay, ± feedback, stereo phase), Phaser, Filter FX (any filter type, including Blend and Notch Spread, on the whole mix), EQ (low shelf or resonant high-pass, peak or notch, high shelf or resonant low-pass; shelf resonance), Delay (sync, ping-pong, filtered feedback) and Reverb (8-line FDN). Each has an enable switch (with a click-free fade) and a mix. The chain order is set by the *Effect Order* parameters (`fxorder_*`, a position 1–9 per effect, default in the order listed); it is stored in presets, the AI can change it, and the FX tab strip reorders by dragging. A reorder ducks the effect output for 4 ms to stay click-free. |
+| Effects | Distortion (soft, hard, sine fold, tube, bitcrush, linear fold, downsample; Global or Per Voice; optional low/band/high-pass filter before or after), Compressor (Single, or Multiband: OTT-style low/mid/high bands split by Linkwitz-Riley crossovers that sum flat, each with a downward threshold, an upward threshold and a gain, plus input gain, downward/upward depth and mix), Chorus, Flanger (rate or tempo sync, depth, delay, ± feedback, stereo phase), Phaser, Filter FX (any filter type, including Blend and Notch Spread, on the whole mix), EQ (low shelf or resonant high-pass, peak or notch, high shelf or resonant low-pass; shelf resonance), Delay (sync, ping-pong, filtered feedback) and Reverb (8-line FDN with modulated delay lines and low/high shelves in the tail). Each has an enable switch (with a click-free fade) and a mix. The chain order is set by the *Effect Order* parameters (`fxorder_*`, a position 1–9 per effect, default in the order listed); it is stored in presets, the AI can change it, and the FX tab strip reorders by dragging. A reorder ducks the effect output for 4 ms to stay click-free. |
 | Voices | Poly (1–32 voices), Mono, Legato; voice priority (Newest, Oldest, Highest, Lowest, Round Robin: which notes are protected from stealing, and which held note mono plays); glide (legato-only or always) with a slope and optional per-octave scaling; pitch-bend range; velocity sensitivity; transpose, master tune, pitch offset; sustain pedal (CC64), mod wheel (CC1), channel/poly aftertouch, all-notes-off/all-sound-off. |
 
 Real-time behaviour: all memory is allocated in `prepareToPlay`; `processBlock` takes no locks

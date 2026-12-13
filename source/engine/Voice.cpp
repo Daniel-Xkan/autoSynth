@@ -435,8 +435,10 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
     const bool syncOn = syncSrc >= 0 && syncSrc < kNumOscillators && syncSrc != index;
     const float* restarts = syncOn ? restartAt[(size_t) syncSrc].data() : nullptr;
 
-    // FM depth in cycles of phase. The index is capped so the strongest sidebands (Carson's rule:
-    // carrier + (index + 1) x modulator) stay below the voice rate's Nyquist frequency.
+    // FM depth in cycles of phase. The index is capped so the sidebands stay below the voice
+    // rate's Nyquist frequency with a margin: Carson's rule puts ~98% of the power within
+    // carrier + (index + 1) x modulator, and the Bessel tail past that still aliases audibly, so
+    // the cap keeps about 3.5 more sidebands in band (the folded tail is then below -40 dB).
     float fmDepth = 0.0f, fmRatio = 0.0f;
     if (fm != nullptr)
     {
@@ -444,7 +446,7 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
         fmRatio = src == kSrcBufNoise ? 1.0f : std::clamp (srcInc[(size_t) src] / std::max (baseInc, 1.0e-6f), 0.0f, 64.0f);
         float index_ = fmAmount * 4.0f * kPi;  // up to about 12.6 radians
         if (src != kSrcBufNoise && srcInc[(size_t) src] > 0.0f)
-            index_ = std::min (index_, std::max (0.0f, (0.48f - baseInc) / srcInc[(size_t) src] - 1.0f));
+            index_ = std::min (index_, std::max (0.0f, (0.48f - baseInc) / srcInc[(size_t) src] - 3.5f));
         fmDepth = index_ / kTwoPi;
     }
     float rmRatio = 0.0f;
@@ -574,7 +576,7 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
             float& ph = phases[(size_t) u];
             const int mip = mips[u];
             const float position_u = pos[u];
-            float jump = 0.0f, f = 0.0f;
+            float jump = 0.0f, kink = 0.0f, f = 0.0f;
             if (restart >= 0.0f)
             {
                 // Hard sync: the cycle restarted `restart` samples ago. The step from where the wave
@@ -585,6 +587,17 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
                 float after = fmOffset;
                 after -= std::floor (after);
                 jump = readAt (after, mip, position_u) - readAt (before, mip, position_u);
+                // The slope changes too: a polyBLAMP smooths that corner (per-sample slopes from
+                // central differences of the wave, limited so a sharp corner cannot blow it up).
+                auto slope = [&] (float q) noexcept
+                {
+                    constexpr float e = 1.0f / 1024.0f;
+                    float a = q - e, b = q + e;
+                    a -= std::floor (a);
+                    b -= std::floor (b);
+                    return (readAt (b, mip, position_u) - readAt (a, mip, position_u)) / (2.0f * e) * inc[u];
+                };
+                kink = std::clamp (slope (after) - slope (before), -2.0f, 2.0f);
                 ph = f * inc[u];
             }
             else
@@ -597,11 +610,13 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
             if (fm != nullptr)
                 p -= std::floor (p);
             float s = readAt (p, mip, position_u);
-            if (jump != 0.0f)
+            if (jump != 0.0f || kink != 0.0f)
             {
-                const float h = 0.5f * jump;
-                s -= h * (1.0f - f) * (1.0f - f);
-                const float back = h * f * f;
+                // Two-sample polyBLEP (step) and polyBLAMP (corner) residuals around the restart.
+                const float g = 1.0f - f;
+                const float h = 0.5f * jump, k = kink / 6.0f;
+                s += -h * g * g + k * g * g * g;
+                const float back = h * f * f + k * f * f * f;
                 prevL += back * gl[u];
                 prevR += back * gr[u];
             }
