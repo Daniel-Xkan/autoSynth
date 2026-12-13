@@ -14,7 +14,8 @@ struct ParamIndices
     struct Osc
     {
         int enable, level, pan, wavetable, position, warpMode, warpAmount, octave, semitone, fine,
-            unisonVoices, unisonDetune, unisonSpread, unisonBlend, phase, phaseRandom, destination;
+            unisonVoices, unisonDetune, unisonSpread, unisonBlend, unisonStack, unisonDetunePower, unisonFrameSpread,
+            phase, phaseRandom, destination;
     };
     struct Filter
     {
@@ -22,18 +23,18 @@ struct ParamIndices
     };
     struct Env
     {
-        int attack, decay, sustain, release, curve;
+        int delay, attack, hold, decay, sustain, release, curve, attackCurve, decayCurve, releaseCurve;
     };
     struct Lfo
     {
-        int shape, rate, sync, syncRate, mode, phase, fade;
+        int shape, rate, sync, syncRate, mode, phase, fade, delay, smooth;
     };
     struct ModSlot
     {
-        int source, destination, amount;
+        int source, destination, amount, scaleSource, curve, bipolar;
     };
 
-    int masterVolume, voiceMode, polyphony, glideTime, glideAlways, pitchBendRange, velocitySensitivity,
+    int masterVolume, voiceMode, polyphony, voicePriority, glideTime, glideAlways, glideSlope, glideOctaveScale, pitchBendRange, velocitySensitivity,
         transpose, masterTune, pitchOffset, oversampling;
     std::array<int, kNumMacros> macro {};
     std::array<Osc, kNumOscillators> osc {};
@@ -45,11 +46,12 @@ struct ParamIndices
     std::array<Lfo, kNumLfos> lfo {};
     std::array<ModSlot, kNumModSlots> mod {};
 
-    int distEnable, distType, distDrive, distTone, distMix, distMode;
+    int distEnable, distType, distDrive, distTone, distMix, distMode, distFilterMode, distFilterType, distFilterCutoff, distFilterResonance;
     int compEnable, compThreshold, compRatio, compAttack, compRelease, compMakeup, compMix;
     int chorusEnable, chorusRate, chorusDepth, chorusDelay, chorusFeedback, chorusMix;
     int phaserEnable, phaserRate, phaserDepth, phaserCentre, phaserFeedback, phaserMix;
-    int eqEnable, eqLowFreq, eqLowGain, eqMidFreq, eqMidGain, eqMidQ, eqHighFreq, eqHighGain, eqMix;
+    int eqEnable, eqLowMode, eqLowFreq, eqLowGain, eqLowResonance, eqMidMode, eqMidFreq, eqMidGain, eqMidQ, eqHighMode, eqHighFreq,
+        eqHighGain, eqHighResonance, eqMix;
     int delayEnable, delayTime, delaySync, delayDivision, delayFeedback, delayPingPong, delayHighCut, delayLowCut, delayMix;
     int reverbEnable, reverbSize, reverbDecay, reverbDamping, reverbPreDelay, reverbWidth, reverbMix;
 
@@ -68,6 +70,9 @@ private:
         polyphony = I ("polyphony");
         glideTime = I ("glide_time");
         glideAlways = I ("glide_always");
+        voicePriority = I ("voice_priority");
+        glideSlope = I ("glide_slope");
+        glideOctaveScale = I ("glide_octave_scale");
         pitchBendRange = I ("pitch_bend_range");
         velocitySensitivity = I ("velocity_sensitivity");
         transpose = I ("transpose");
@@ -95,6 +100,9 @@ private:
             x.unisonDetune = I (o + "unison_detune");
             x.unisonSpread = I (o + "unison_spread");
             x.unisonBlend = I (o + "unison_blend");
+            x.unisonStack = I (o + "unison_stack");
+            x.unisonDetunePower = I (o + "unison_detune_power");
+            x.unisonFrameSpread = I (o + "unison_frame_spread");
             x.phase = I (o + "phase");
             x.phaseRandom = I (o + "phase_random");
             x.destination = I (o + "destination");
@@ -130,11 +138,16 @@ private:
         {
             const std::string e = "env" + std::to_string (i + 1) + "_";
             auto& x = env[(size_t) i];
+            x.delay = I (e + "delay");
             x.attack = I (e + "attack");
+            x.hold = I (e + "hold");
             x.decay = I (e + "decay");
             x.sustain = I (e + "sustain");
             x.release = I (e + "release");
             x.curve = I (e + "curve");
+            x.attackCurve = I (e + "attack_curve");
+            x.decayCurve = I (e + "decay_curve");
+            x.releaseCurve = I (e + "release_curve");
         }
         for (int i = 0; i < kNumLfos; ++i)
         {
@@ -147,24 +160,30 @@ private:
             x.mode = I (l + "mode");
             x.phase = I (l + "phase");
             x.fade = I (l + "fade");
+            x.delay = I (l + "delay");
+            x.smooth = I (l + "smooth");
         }
         for (int i = 0; i < kNumModSlots; ++i)
         {
             const std::string m = "mod" + std::to_string (i + 1) + "_";
-            mod[(size_t) i] = { I (m + "source"), I (m + "destination"), I (m + "amount") };
+            mod[(size_t) i] = { I (m + "source"), I (m + "destination"), I (m + "amount"),
+                                I (m + "scale_source"), I (m + "curve"), I (m + "bipolar") };
         }
 
         distEnable = I ("dist_enable"); distType = I ("dist_type"); distDrive = I ("dist_drive");
         distTone = I ("dist_tone"); distMix = I ("dist_mix"); distMode = I ("dist_mode");
+        distFilterMode = I ("dist_filter_mode"); distFilterType = I ("dist_filter_type");
+        distFilterCutoff = I ("dist_filter_cutoff"); distFilterResonance = I ("dist_filter_resonance");
         compEnable = I ("comp_enable"); compThreshold = I ("comp_threshold"); compRatio = I ("comp_ratio");
         compAttack = I ("comp_attack"); compRelease = I ("comp_release"); compMakeup = I ("comp_makeup"); compMix = I ("comp_mix");
         chorusEnable = I ("chorus_enable"); chorusRate = I ("chorus_rate"); chorusDepth = I ("chorus_depth");
         chorusDelay = I ("chorus_delay"); chorusFeedback = I ("chorus_feedback"); chorusMix = I ("chorus_mix");
         phaserEnable = I ("phaser_enable"); phaserRate = I ("phaser_rate"); phaserDepth = I ("phaser_depth");
         phaserCentre = I ("phaser_centre"); phaserFeedback = I ("phaser_feedback"); phaserMix = I ("phaser_mix");
-        eqEnable = I ("eq_enable"); eqLowFreq = I ("eq_low_freq"); eqLowGain = I ("eq_low_gain");
-        eqMidFreq = I ("eq_mid_freq"); eqMidGain = I ("eq_mid_gain"); eqMidQ = I ("eq_mid_q");
-        eqHighFreq = I ("eq_high_freq"); eqHighGain = I ("eq_high_gain"); eqMix = I ("eq_mix");
+        eqEnable = I ("eq_enable"); eqLowMode = I ("eq_low_mode"); eqLowFreq = I ("eq_low_freq"); eqLowGain = I ("eq_low_gain");
+        eqLowResonance = I ("eq_low_resonance"); eqMidMode = I ("eq_mid_mode");
+        eqMidFreq = I ("eq_mid_freq"); eqMidGain = I ("eq_mid_gain"); eqMidQ = I ("eq_mid_q"); eqHighMode = I ("eq_high_mode");
+        eqHighFreq = I ("eq_high_freq"); eqHighGain = I ("eq_high_gain"); eqHighResonance = I ("eq_high_resonance"); eqMix = I ("eq_mix");
         delayEnable = I ("delay_enable"); delayTime = I ("delay_time"); delaySync = I ("delay_sync");
         delayDivision = I ("delay_division"); delayFeedback = I ("delay_feedback"); delayPingPong = I ("delay_pingpong");
         delayHighCut = I ("delay_highcut"); delayLowCut = I ("delay_lowcut"); delayMix = I ("delay_mix");

@@ -9,6 +9,24 @@
 namespace autosynth
 {
 
+// Distortion settings from plain parameter values (shared by the global and per-voice distortion).
+inline dsp::Distortion::Settings distortionSettings (const float* p, const ParamIndices& P, float wet) noexcept
+{
+    dsp::Distortion::Settings s;
+    s.type = (int) p[P.distType];
+    s.driveDb = p[P.distDrive];
+    s.toneHz = p[P.distTone];
+    s.wet = wet;
+    s.filterMode = (int) p[P.distFilterMode];
+    s.filterType = (int) p[P.distFilterType];
+    s.filterCutoff = p[P.distFilterCutoff];
+    s.filterResonance = p[P.distFilterResonance];
+    return s;
+}
+
+// EQ shelf / pass-band Q from a resonance of 0..1 (0 = 0.707, the old fixed shelf Q; 1 = Q 4.0).
+inline float eqResonanceQ (float resonance) noexcept { return 0.707f * std::exp2 (2.5f * dsp::clamp01 (resonance)); }
+
 // Master effects, in fixed order: Distortion, Compressor, Chorus, Phaser, EQ, Delay, Reverb.
 // Each effect has an enable switch (faded to avoid clicks) and a dry/wet mix.
 // The distortion runs separately, at the oversampled rate before decimation
@@ -73,7 +91,7 @@ private:
 
     // eq
     std::array<std::array<dsp::Biquad, 3>, 2> eqBands;
-    std::array<float, 7> eqCache {};
+    std::array<float, 12> eqCache {};
 
     // delay
     std::array<dsp::DelayLine, 2> delayLines;

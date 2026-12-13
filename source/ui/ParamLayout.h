@@ -57,6 +57,7 @@ struct MainLayout
     std::vector<Section> lfos;
     std::vector<Section> effects;  // design order: Distortion, Chorus, Phaser, Delay, Reverb, EQ, Compressor
     int masterVolume = -1, polyphony = -1, glideTime = -1;  // header
+    std::vector<int> voiceSettings;  // header pop-over: voice mode, polyphony, priority, glide settings
     std::vector<int> modMatrix;  // every mod{n}_* parameter (the mod matrix page)
 
     // Every parameter index that has a control on the main page, header or mod matrix.

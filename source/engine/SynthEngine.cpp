@@ -208,6 +208,8 @@ void SynthEngine::reset()
     ctx.pitchBend = pitchBendTarget = 0.0f;
     ctx.modWheel = modWheelTarget = 0.0f;
     ctx.aftertouch = aftertouchTarget = 0.0f;
+    ctx.slide = slideTarget = 0.0f;
+    roundRobinNext = 0;
 }
 
 void SynthEngine::setParameter (int index, float plainValue) noexcept
@@ -247,7 +249,7 @@ void SynthEngine::handleMidiMessage (const juce::MidiMessage& m) noexcept
     if (m.isNoteOn())
         noteOn (m.getNoteNumber(), m.getFloatVelocity());
     else if (m.isNoteOff())
-        noteOff (m.getNoteNumber());
+        noteOff (m.getNoteNumber(), m.getFloatVelocity());
     else if (m.isPitchWheel())
         pitchBendTarget = std::clamp ((float) (m.getPitchWheelValue() - 8192) / 8192.0f, -1.0f, 1.0f);
     else if (m.isChannelPressure())
@@ -260,6 +262,8 @@ void SynthEngine::handleMidiMessage (const juce::MidiMessage& m) noexcept
         const int value = m.getControllerValue();
         if (cc == 1)
             modWheelTarget = (float) value / 127.0f;
+        else if (cc == 74)
+            slideTarget = (float) value / 127.0f;
         else if (cc == 64)
         {
             const bool down = value >= 64;
@@ -298,7 +302,7 @@ void SynthEngine::allNotesOff() noexcept
     }
 }
 
-void SynthEngine::releaseVoice (Voice& v) noexcept
+void SynthEngine::releaseVoice (Voice& v, float releaseVelocity) noexcept
 {
     if (sustainPedal)
     {
@@ -306,7 +310,68 @@ void SynthEngine::releaseVoice (Voice& v) noexcept
         v.sustained = true;
     }
     else
-        v.release();
+        v.release (releaseVelocity);
+}
+
+// Poly voice allocation by voice_priority: a free voice (in turn for Round Robin), else a
+// releasing voice (the oldest), else the voice the priority protects least.
+Voice* SynthEngine::chooseVoice (int priority, int poly) noexcept
+{
+    constexpr int kOldest = 1, kHighest = 2, kLowest = 3, kRoundRobin = 4;
+    const int start = priority == kRoundRobin ? roundRobinNext % poly : 0;
+    for (int k = 0; k < poly; ++k)
+    {
+        auto& v = voices[(size_t) ((start + k) % poly)];
+        if (! v.isActive())
+            return &v;
+    }
+
+    Voice* chosen = nullptr;
+    for (int i = 0; i < poly; ++i)
+    {
+        auto& v = voices[(size_t) i];
+        if (v.isReleasing() && (chosen == nullptr || v.age < chosen->age))
+            chosen = &v;
+    }
+    if (chosen != nullptr)
+        return chosen;
+
+    if (priority == kRoundRobin)
+        return &voices[(size_t) start];
+    for (int i = 0; i < poly; ++i)
+    {
+        auto& v = voices[(size_t) i];
+        if (chosen == nullptr)
+        {
+            chosen = &v;
+            continue;
+        }
+        bool better;
+        switch (priority)
+        {
+            case kOldest:  better = v.age > chosen->age; break;   // steal the newest
+            case kHighest: better = v.getNote() < chosen->getNote() || (v.getNote() == chosen->getNote() && v.age < chosen->age); break;
+            case kLowest:  better = v.getNote() > chosen->getNote() || (v.getNote() == chosen->getNote() && v.age < chosen->age); break;
+            default:       better = v.age < chosen->age; break;   // Newest: steal the oldest
+        }
+        if (better)
+            chosen = &v;
+    }
+    return chosen;
+}
+
+// Mono / Legato: which held key sounds.
+int SynthEngine::monoNoteForPriority (int priority) const noexcept
+{
+    if (heldCount <= 0)
+        return -1;
+    switch (priority)
+    {
+        case 1: return heldStack[0];  // Oldest: the first key still held
+        case 2: return *std::max_element (heldStack.begin(), heldStack.begin() + heldCount);
+        case 3: return *std::min_element (heldStack.begin(), heldStack.begin() + heldCount);
+        default: return heldStack[(size_t) (heldCount - 1)];  // Newest, Round Robin
+    }
 }
 
 Voice* SynthEngine::newestVoice() noexcept
@@ -334,6 +399,7 @@ void SynthEngine::noteOn (int note, float velocity) noexcept
     heldVelocity[(size_t) note] = velocity;
 
     const int mode = (int) plain[(size_t) P.voiceMode];
+    const int priority = (int) plain[(size_t) P.voicePriority];
     const float glideTime = plain[(size_t) P.glideTime];
     const bool glideAlways = plain[(size_t) P.glideAlways] > 0.5f;
     seedCounter = seedCounter * 1664525u + 1013904223u;
@@ -341,23 +407,8 @@ void SynthEngine::noteOn (int note, float velocity) noexcept
     if (mode == 0)  // Poly
     {
         const int poly = std::clamp ((int) plain[(size_t) P.polyphony], 1, kMaxPolyphony);
-        Voice* chosen = nullptr;
-        for (int i = 0; i < poly && chosen == nullptr; ++i)
-            if (! voices[(size_t) i].isActive())
-                chosen = &voices[(size_t) i];
-        if (chosen == nullptr)
-        {
-            // Steal: prefer the oldest releasing voice, else the oldest voice.
-            for (int pass = 0; pass < 2 && chosen == nullptr; ++pass)
-                for (int i = 0; i < poly; ++i)
-                {
-                    auto& v = voices[(size_t) i];
-                    if (pass == 0 && ! v.isReleasing())
-                        continue;
-                    if (chosen == nullptr || v.age < chosen->age)
-                        chosen = &v;
-                }
-        }
+        Voice* chosen = chooseVoice (priority, poly);
+        roundRobinNext = (int) (chosen - voices.data()) + 1;
         const float glideFrom = (glideAlways && glideTime > 0.0f && lastPitch >= 0.0f) ? lastPitch : -1.0f;
         chosen->start (note, velocity, glideFrom, glideTime, seedCounter, ctx);
         chosen->age = ++voiceCounter;
@@ -365,6 +416,9 @@ void SynthEngine::noteOn (int note, float velocity) noexcept
     else  // Mono / Legato: always voice 0
     {
         auto& v = voices[0];
+        // Another held key has priority over this one: keep playing it.
+        if (otherKeysHeld && v.isActive() && ! v.isReleasing() && monoNoteForPriority (priority) != note)
+            return;
         const bool overlapping = otherKeysHeld && v.isActive() && ! v.isReleasing();
         const bool glide = glideTime > 0.0f && (glideAlways || overlapping) && v.isActive();
         if (mode == 2 && overlapping)
@@ -376,7 +430,7 @@ void SynthEngine::noteOn (int note, float velocity) noexcept
     lastPitch = (float) note;
 }
 
-void SynthEngine::noteOff (int note) noexcept
+void SynthEngine::noteOff (int note, float releaseVelocity) noexcept
 {
     for (int i = 0; i < heldCount; ++i)
         if (heldStack[(size_t) i] == note)
@@ -391,7 +445,7 @@ void SynthEngine::noteOff (int note) noexcept
     {
         for (auto& v : voices)
             if (v.isActive() && v.keyDown && v.getNote() == note)
-                releaseVoice (v);
+                releaseVoice (v, releaseVelocity);
         return;
     }
 
@@ -400,14 +454,14 @@ void SynthEngine::noteOff (int note) noexcept
         return;
     if (heldCount > 0)
     {
-        // Fall back to the most recent key still held.
-        const int prev = heldStack[(size_t) (heldCount - 1)];
+        // Fall back to the held key with the highest priority (the most recent one for Newest).
+        const int prev = monoNoteForPriority ((int) plain[(size_t) P.voicePriority]);
         const float glideTime = plain[(size_t) P.glideTime];
         v.legatoTo (prev, heldVelocity[(size_t) prev], glideTime);
         lastPitch = (float) prev;
     }
     else
-        releaseVoice (v);
+        releaseVoice (v, releaseVelocity);
 }
 
 //==============================================================================
@@ -445,6 +499,7 @@ void SynthEngine::updateControl (int n) noexcept
     ctx.pitchBend += (pitchBendTarget - ctx.pitchBend) * pcoef;
     ctx.modWheel += (modWheelTarget - ctx.modWheel) * pcoef;
     ctx.aftertouch += (aftertouchTarget - ctx.aftertouch) * pcoef;
+    ctx.slide += (slideTarget - ctx.slide) * pcoef;
 
     // Oversampling factor (offline renders always use the highest).
     const int newFactor = nonRealtime ? dsp::kMaxOversampling : factorForChoice ((int) plain[(size_t) P.oversampling]);
@@ -466,7 +521,10 @@ void SynthEngine::updateControl (int n) noexcept
         const float synced = (float) (tempo / 60.0 / syncDivisionInBeats ((int) plain[(size_t) l.syncRate]));
         ctx.lfoCyclesPerSecondSynced[k] = synced;
         const float rate = plain[(size_t) l.sync] > 0.5f ? synced : plain[(size_t) l.rate];
-        ctx.freeLfoValue[k] = freeLfos[(size_t) k].advance ((int) plain[(size_t) l.shape], rate * dt);
+        const float smoothTime = plain[(size_t) l.smooth];
+        auto& lfo = freeLfos[(size_t) k];
+        ctx.freeLfoValue[k] = lfo.smooth (lfo.advance ((int) plain[(size_t) l.shape], rate * dt),
+                                          smoothTime > 0.0f ? 1.0f - std::exp (-dt / smoothTime) : 1.0f);
     }
     ctx.freeLfosBefore = freeLfosBefore.data();
     ctx.controlSeconds = dt;
@@ -491,12 +549,20 @@ void SynthEngine::updateControl (int n) noexcept
         bool global = isGlobal[(size_t) dest] != 0;
         if (global && isDistortion[(size_t) dest] && ctx.perVoiceDistortion)
             global = false;  // Per Voice distortion: every voice applies its own modulation
-        if (global && dest == P.masterVolume && isPerNoteSource (source))
+        const int scale = (int) plain[(size_t) m.scaleSource];
+        if (global && dest == P.masterVolume && (isPerNoteSource (source) || isPerNoteSource (scale)))
             global = false;  // applied per voice as a relative gain (see Voice::render)
+        ActiveModSlot slot { source, dest, amount };
+        slot.scaleSource = std::clamp (scale, 0, kNumModSources - 1);
+        slot.exponent = dsp::modCurveExponent (plain[(size_t) m.curve]);
+        slot.bipolar = plain[(size_t) m.bipolar] > 0.5f;
+        slot.stereo = source == kSrcStereo || scale == kSrcStereo;
+        if (source >= kNumModSources)
+            continue;
         if (global)
-            globalSlots[(size_t) numGlobalSlots++] = { source, dest, amount };
+            globalSlots[(size_t) numGlobalSlots++] = slot;
         else
-            voiceSlots[(size_t) numVoiceSlots++] = { source, dest, amount };
+            voiceSlots[(size_t) numVoiceSlots++] = slot;
     }
 
     ctx.plain = plain.data();
@@ -511,7 +577,7 @@ bool SynthEngine::isPerNoteSource (int source) const noexcept
     if (source >= kSrcLfo1 && source < kSrcLfo1 + kNumLfos)
         return plain[(size_t) P.lfo[(size_t) (source - kSrcLfo1)].mode] > 0.5f;  // Retrigger
     return (source >= kSrcEnv1 && source < kSrcEnv1 + kNumEnvelopes) || source == kSrcVelocity
-           || source == kSrcNote || source == kSrcRandom;
+           || source == kSrcNote || source == kSrcRandom || source == kSrcNoteInOctave || source == kSrcLift;
 }
 
 // Source values for global (effects / master) destinations. Engine-wide sources are used as
@@ -527,11 +593,13 @@ void SynthEngine::computeGlobalSources (float* src) noexcept
     src[kSrcModWheel] = ctx.modWheel;
     src[kSrcPitchBend] = ctx.pitchBend;
     src[kSrcAftertouch] = ctx.aftertouch;
+    src[kSrcSlide] = ctx.slide;
+    src[kSrcStereo] = 0.0f;  // effects have no per-channel parameters
     for (int k = 0; k < kNumMacros; ++k)
         src[kSrcMacro1 + k] = plain[(size_t) P.macro[(size_t) k]];
 
     static constexpr int averaged[] = { kSrcEnv1, kSrcEnv1 + 1, kSrcEnv1 + 2, kSrcEnv1 + 3,
-                                        kSrcVelocity, kSrcNote, kSrcRandom };
+                                        kSrcVelocity, kSrcNote, kSrcRandom, kSrcNoteInOctave, kSrcLift };
     float sum[kNumModSources] {};
     float weightSum = 0.0f;
     for (auto& v : voices)
@@ -578,7 +646,7 @@ void SynthEngine::renderChunk (float* L, float* R, int n) noexcept
         float src[kNumModSources] {};
         computeGlobalSources (src);
         for (int s = 0; s < numGlobalSlots; ++s)
-            globalOffset[(size_t) globalSlots[(size_t) s].destination] += src[globalSlots[(size_t) s].source] * globalSlots[(size_t) s].amount;
+            globalOffset[(size_t) globalSlots[(size_t) s].destination] += globalSlots[(size_t) s].value (src, 0.0f);
         for (int s = 0; s < numGlobalSlots; ++s)
         {
             const int d = globalSlots[(size_t) s].destination;

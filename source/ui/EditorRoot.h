@@ -64,6 +64,7 @@ public:
     UiContext& context() noexcept { return ctx; }
     ChatPanel& chat() noexcept { return *chatPanel; }
     MainPage& main() noexcept { return *mainPage; }
+    Header& headerBar() noexcept { return *header; }
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;

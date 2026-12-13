@@ -1,7 +1,8 @@
 #pragma once
 
 // The mod matrix as routes, read from and written to plain parameter values
-// (mod{n}_source / mod{n}_destination / mod{n}_amount; slots discovered from the list).
+// (mod{n}_source / _destination / _amount / _scale_source / _curve / _bipolar; slots discovered
+// from the list; the last three are optional).
 // Pure logic on value vectors, so it is testable without the editor.
 
 #include "params/ParamSpec.h"
@@ -16,6 +17,7 @@ struct ModSlot
 {
     int number = 0;  // 1-based, as in the ids
     int source = -1, destination = -1, amount = -1;  // parameter indices
+    int scale = -1, curve = -1, bipolar = -1;         // optional (-1 if the list has none)
 };
 
 struct Route
@@ -24,6 +26,9 @@ struct Route
     juce::String source;    // choice label, e.g. "LFO 1"
     int destParam = -1;     // parameter index of the destination
     float amount = 0.0f;    // -1..1 of the knob range
+    juce::String scaledBy = "None";  // "Scaled by" source label
+    float curve = 0.0f;     // -1..1
+    bool bipolar = false;
 };
 
 using Changes = std::vector<std::pair<int, float>>;  // parameter index -> plain value
@@ -47,6 +52,9 @@ public:
     Changes setAmount (int slot, float amount) const;
     Changes setSource (int slot, const juce::String& source) const;
     Changes setDestination (int slot, int param) const;
+    Changes setScaledBy (int slot, const juce::String& source) const;  // "None" clears it
+    Changes setCurve (int slot, float curve) const;
+    Changes setBipolar (int slot, bool bipolar) const;
     Changes remove (int slot) const;
 
     // Option index of a source label (case-insensitive: "ENV 1" matches "Env 1"), -1 if unknown.

@@ -77,6 +77,9 @@ namespace choices
 {
     const std::vector<std::string>& wavetables();
     const std::vector<std::string>& warpModes();
+    const std::vector<std::string>& unisonStacks();
+    const std::vector<std::string>& voicePriorities();
+    const std::vector<std::string>& lfoModes();
     const std::vector<std::string>& oscDestinations();
     const std::vector<std::string>& filterTypes();
     const std::vector<std::string>& lfoShapes();
@@ -90,7 +93,7 @@ constexpr int kNumFilters = 2;
 constexpr int kNumEnvelopes = 4;
 constexpr int kNumLfos = 4;
 constexpr int kNumMacros = 4;
-constexpr int kNumModSlots = 16;
+constexpr int kNumModSlots = 64;
 constexpr int kMaxUnison = 16;
 constexpr int kMaxPolyphony = 32;
 

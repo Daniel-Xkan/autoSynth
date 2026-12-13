@@ -53,6 +53,12 @@ public:
 
     void drawCornerResizer (juce::Graphics&, int w, int h, bool isMouseOver, bool isMouseDragging) override;
 
+    // Pop-overs (header voice settings): the content paints its own paper and ink hairline;
+    // square, no arrow or shadow.
+    void drawCallOutBoxBackground (juce::CallOutBox&, juce::Graphics&, const juce::Path&, juce::Image&) override {}
+    int getCallOutBoxBorderSize (const juce::CallOutBox&) override { return 0; }
+    float getCallOutBoxCornerSize (const juce::CallOutBox&) override { return 0.0f; }
+
 private:
     const Theme* current = &Theme::light();
 };

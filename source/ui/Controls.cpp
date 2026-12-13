@@ -240,6 +240,13 @@ void Knob::showMenu()
         {
             juce::PopupMenu sub;
             sub.addItem (100 + (int) i * 10, "Invert depth");
+            sub.addItem (102 + (int) i * 10, "Bipolar", true, mine[i].bipolar);
+            juce::PopupMenu curves;
+            const float c = mine[i].curve;
+            curves.addItem (103 + (int) i * 10, "Linear", true, std::abs (c) < 1.0e-3f);
+            curves.addItem (104 + (int) i * 10, "Rises late (+50%)", true, std::abs (c - 0.5f) < 1.0e-3f);
+            curves.addItem (105 + (int) i * 10, "Rises early (-50%)", true, std::abs (c + 0.5f) < 1.0e-3f);
+            sub.addSubMenu ("Curve", curves);
             sub.addItem (101 + (int) i * 10, "Remove");
             const int pct = (int) std::lround (mine[i].amount * 100.0f);
             menu.addSubMenu (mine[i].source + "  " + (pct > 0 ? "+" : "") + juce::String (pct) + "%", sub);
@@ -260,8 +267,16 @@ void Knob::showMenu()
         else if (r >= 100)
         {
             const auto& route = mine[(size_t) ((r - 100) / 10)];
-            self.ctx.applyChanges ((r - 100) % 10 == 0 ? self.ctx.routes.setAmount (route.slot, -route.amount)
-                                                       : self.ctx.routes.remove (route.slot));
+            const auto& routes = self.ctx.routes;
+            switch ((r - 100) % 10)
+            {
+                case 0: self.ctx.applyChanges (routes.setAmount (route.slot, -route.amount)); break;
+                case 2: self.ctx.applyChanges (routes.setBipolar (route.slot, ! route.bipolar)); break;
+                case 3: self.ctx.applyChanges (routes.setCurve (route.slot, 0.0f)); break;
+                case 4: self.ctx.applyChanges (routes.setCurve (route.slot, 0.5f)); break;
+                case 5: self.ctx.applyChanges (routes.setCurve (route.slot, -0.5f)); break;
+                default: self.ctx.applyChanges (routes.remove (route.slot)); break;
+            }
         }
         self.repaint();
     });
