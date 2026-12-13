@@ -232,13 +232,13 @@ TEST_CASE ("modulation tools manage the mod matrix", "[ai][tools]")
     CHECK (tb.removeModulation (parse (R"({"slot":2})")).isError);  // already empty
     CHECK (tb.removeModulation (parse (R"({"slot":40})")).isError);
 
-    // All 16 slots used -> clear error.
+    // All slots used -> clear error.
     for (int i = 0; i < kNumModSlots; ++i)
         tb.addModulation (parse (juce::String (R"({"source":"Macro 1","destination":"%D","amount":0.1})")
                                      .replace ("%D", juce::String (choices::modDestinations()[(size_t) i + 1]))));
     const auto full = tb.addModulation (parse (R"({"source":"Macro 2","destination":"osc1_level","amount":0.1})"));
     CHECK (full.isError);
-    CHECK (full.result.contains ("16"));
+    CHECK (full.result.contains (juce::String (kNumModSlots)));
 }
 
 TEST_CASE ("load_wavetable, load_preset and get_patch", "[ai][tools]")
@@ -263,7 +263,7 @@ TEST_CASE ("load_wavetable, load_preset and get_patch", "[ai][tools]")
     CHECK (values["osc2_enable"].isBool());
     CHECK (parse (tb.getPatch (parse (R"({"group":"osc1"})")).result)["values"].getDynamicObject()->getProperties().isEmpty());
     CHECK (parse (tb.getPatch (parse (R"({"group":"Filter 1","include_defaults":true})")).result)["values"]
-               .getDynamicObject()->getProperties().size() == 8);
+               .getDynamicObject()->getProperties().size() == 10);
 
     r = tb.loadPreset (parse (R"({"name":"wobble bass"})"));
     REQUIRE_FALSE (r.isError);
@@ -292,9 +292,12 @@ TEST_CASE ("tool definitions and system prompt come from the parameter list", "[
     CHECK (names == juce::StringArray ({ "get_patch", "set_parameters", "add_modulation", "remove_modulation", "load_wavetable", "load_preset" }));
 
     const auto prompt = buildSystemPrompt();
+    // Every parameter is listed, or its section is (a repeated section is one "osc2_*: same parameters as ..." line).
     for (const auto& s : parameterList())
         if (s.group != "Mod Matrix")
-            CHECK (prompt.contains (juce::String (s.id) + ": "));
+            CHECK ((prompt.contains (juce::String (s.id) + ": ")
+                    || prompt.contains (juce::String (s.id).upToFirstOccurrenceOf ("_", true, false) + "*: same parameters as ")));
+    CHECK (prompt.contains ("osc2_*: same parameters as Oscillator 1 with osc2_ for osc1_; defaults that differ: osc2_enable off"));
     CHECK (prompt.contains ("filter1_cutoff: 20..20000 Hz (mid 1000), def 8000 Hz ~mod"));
     CHECK (prompt.contains ("Low-pass 24"));
     CHECK (prompt.length() < 30000);  // ~7k tokens, cached

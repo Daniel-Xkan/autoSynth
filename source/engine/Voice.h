@@ -1,12 +1,14 @@
 #pragma once
 
 #include "dsp/Distortion.h"
+#include "dsp/MultiFilter.h"
 #include "dsp/DspUtils.h"
 #include "dsp/Oversampling.h"
 #include "dsp/Wavetable.h"
 #include "engine/ParamIndices.h"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -26,8 +28,19 @@ enum ModSource
     kSrcAftertouch = 13,
     kSrcRandom = 14,
     kSrcMacro1 = 15,  // .. kSrcMacro1 + 3
-    kNumModSources = 19
+    kSrcNoteInOctave = 19,
+    kSrcStereo = 20,  // +1 left, -1 right (per channel; 0 where a destination has no channels)
+    kSrcSlide = 21,   // CC 74
+    kSrcLift = 22,    // release velocity
+    kNumModSources = 23
 };
+
+// Sources whose range is 0..1 (the rest are -1..1).
+inline bool isUnipolarSource (int s) noexcept
+{
+    return (s >= kSrcEnv1 && s < kSrcLfo1) || s == kSrcVelocity || s == kSrcModWheel || s == kSrcAftertouch
+           || (s >= kSrcMacro1 && s < kSrcMacro1 + 4) || s == kSrcNoteInOctave || s == kSrcSlide || s == kSrcLift;
+}
 
 constexpr int kControlBlock = 16;  // host-rate samples between modulation/control updates
 constexpr int kMaxVoiceBlock = kControlBlock * dsp::kMaxOversampling;  // voice samples per control block
@@ -37,6 +50,21 @@ struct ActiveModSlot
     int source;
     int destination;  // index into parameterList()
     float amount;
+    int scaleSource = kSrcNone;  // "Scaled by": multiplies the amount (None = 1)
+    float exponent = 1.0f;       // curve, see dsp::modCurveExponent()
+    bool bipolar = false;        // centre a 0..1 source to -1..1
+    bool stereo = false;         // source or scale is Stereo: differs per channel
+
+    // The slot's offset (normalised) for source values `src`, with the Stereo source at `stereo`.
+    float value (const float* src, float stereoValue) const noexcept
+    {
+        float x = source == kSrcStereo ? stereoValue : src[source];
+        x = dsp::applyModCurve (x, exponent);
+        if (bipolar && isUnipolarSource (source))
+            x = 2.0f * x - 1.0f;
+        const float scale = scaleSource <= kSrcNone ? 1.0f : (scaleSource == kSrcStereo ? stereoValue : src[scaleSource]);
+        return x * amount * scale;
+    }
 };
 
 // Everything a voice needs from the engine for one control block.
@@ -52,6 +80,7 @@ struct VoiceContext
     float pitchBend = 0.0f;   // -1..1
     float modWheel = 0.0f;    // 0..1
     float aftertouch = 0.0f;  // 0..1
+    float slide = 0.0f;       // 0..1 (CC 74)
     float lfoCyclesPerSecondSynced[kNumLfos] {};  // tempo-synced rates (cycles/s), used when sync is on
     float freeLfoValue[kNumLfos] {};              // shared value for LFOs in Free mode
     const dsp::LfoState* freeLfosBefore = nullptr; // shared Free-mode LFO states before this block's advance
@@ -73,7 +102,8 @@ public:
     void start (int note, float velocity, float glideFrom, float glideTime, uint32_t seed, const VoiceContext& ctx);
     // Change pitch without retriggering (legato). Glide time 0 jumps immediately.
     void legatoTo (int note, float velocity, float glideTime);
-    void release();
+    // Key released; `liftVelocity` (0..1) is the note-off velocity (the Lift source).
+    void release (float liftVelocity = 0.0f);
     void kill();
 
     // Adds `n` (<= kMaxVoiceBlock) samples at the voice rate into out L/R.
@@ -95,32 +125,26 @@ private:
     struct OscState
     {
         std::array<float, kMaxUnison> phase {};
-        float lastLevel = 0.0f;
+        std::array<float, kMaxUnison> phaseR {};  // right channel while split by the Stereo source
+        std::array<float, 2> lastLevel {};
+        bool split = false;
     };
 
-    class VoiceFilter
+    // A destination modulated differently per channel by the Stereo source.
+    struct StereoValue
     {
-    public:
-        void prepare (float maxSampleRate);
-        void setSampleRate (float sr);
-        void reset();
-        void update (int type, float cutoff, float resonance, float driveDb, float vowel);
-        void process (float* L, float* R, int n, float mix);
-
-    private:
-        float sampleRate = 44100.0f;
-        int type = 0;
-        float drive = 1.0f, k1 = 1.4f, k2 = 0.77f, combDelay = 100.0f, combFeedback = 0.0f, formantK = 0.1f;
-        bool useDrive = false;
-        std::array<dsp::Svf, 2> s1, s2;
-        std::array<std::array<dsp::Svf, 2>, 3> formant;
-        std::array<dsp::DelayLine, 2> comb;
-        template <typename Fn> void forEach (float* L, float* R, int n, float mix, Fn&& fn);
+        int param;
+        float centre, left, right;
     };
+
+    using VoiceFilter = dsp::StereoMultiFilter;
 
     void updateSources (const VoiceContext& ctx, int n);
     void applyModulation (const VoiceContext& ctx);
-    void renderOscillator (int index, float* busL[3], float* busR[3], int n, float pitch, const VoiceContext& ctx);
+    // channels: 1 = left only, 2 = right only, 3 = both.
+    void renderOscillator (int index, float* busL[3], float* busR[3], int n, float pitch, const VoiceContext& ctx, int channels = 3);
+    float computePitch (const VoiceContext& ctx) const noexcept;
+    void patchStereo (int channel) noexcept;  // 0 left, 1 right, -1 back to centre
     void renderSub (float* busL[3], float* busR[3], int n, float pitch);
     void renderNoise (float* busL[3], float* busR[3], int n);
     static void routeTo (int destination, float*& l, float*& r, float* busL[3], float* busR[3], bool& both);
@@ -133,12 +157,19 @@ private:
     bool active = false, releasing = false;
     int note = 60;
     float velocity = 1.0f;
-    float currentNote = 60.0f, targetNote = 60.0f, glideRate = 0.0f;
+    float currentNote = 60.0f, targetNote = 60.0f;
+    float glideFrom = 60.0f, glideDuration = 0.0f, glideElapsed = 0.0f;
+    float lift = 0.0f;
     float noteRandom = 0.0f;
     float secondsSinceStart = 0.0f;
 
     std::vector<float> vals;          // per-voice modulated plain values
     std::vector<float> modOffset;     // scratch: summed normalised offsets
+    std::vector<float> stereoOffsetL, stereoOffsetR;  // scratch: extra offsets per channel (Stereo source)
+    std::vector<int> stereoTouched;   // scratch: destinations with a per-channel offset
+    std::vector<StereoValue> stereoValues;  // this block's per-channel values (capacity reserved)
+    std::array<bool, kNumOscillators> oscSplit {};
+    std::array<bool, kNumFilters> filterSplit {};
     std::vector<int> touched;         // scratch: destinations touched this block (reserved capacity)
     std::array<float, kNumModSources> sources {};
 

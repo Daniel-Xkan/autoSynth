@@ -35,6 +35,8 @@ struct Slot
     // (e.g. LFO rate -> sync division while sync is on).
     int altParam = -1;
     int altWhen = -1;
+    int altWhenValue = -1;    // >= 0: use the alternative while altWhen (a choice) equals this option
+
     // Optional on/off square drawn next to the label (e.g. Sub level -> sub_enable).
     int enableParam = -1;
 };
@@ -45,6 +47,7 @@ struct Section
     juce::String prefix;      // id prefix, e.g. "osc1_"
     int enableParam = -1;     // the on square
     int menuParam = -1;       // the underlined menu in the section header (wavetable, filter type, LFO shape)
+    int orderParam = -1;      // effects: the fxorder_* position in the chain
     std::vector<Slot> slots;
 };
 
@@ -55,8 +58,9 @@ struct MainLayout
     std::vector<Section> filters;
     std::vector<Section> envelopes;
     std::vector<Section> lfos;
-    std::vector<Section> effects;  // design order: Distortion, Chorus, Phaser, Delay, Reverb, EQ, Compressor
+    std::vector<Section> effects;  // choices::effects() order; the FX strip shows them in chain order
     int masterVolume = -1, polyphony = -1, glideTime = -1;  // header
+    std::vector<int> voiceSettings;  // header pop-over: voice mode, polyphony, priority, glide settings
     std::vector<int> modMatrix;  // every mod{n}_* parameter (the mod matrix page)
 
     // Every parameter index that has a control on the main page, header or mod matrix.

@@ -12,7 +12,10 @@
 #include "preset/Preset.h"
 #include "ui/EditorRoot.h"
 #include "ui/EditorSession.h"
+#include "ui/Header.h"
+#include "wavetable/FrameDsp.h"
 
+#include <algorithm>
 #include <iostream>
 
 using namespace autosynth;
@@ -136,7 +139,7 @@ bool write (juce::Component& c, const juce::File& file, float scale)
     file.deleteFile();
     juce::FileOutputStream out (file);
     const bool ok = out.openedOk() && png.writeImageToStream (img, out);
-    std::cout << (ok ? "wrote " : "FAILED ") << file.getFullPathName() << "\n";
+    std::cout << (ok ? "wrote " : "FAILED ") << file.getFullPathName() << std::endl;
     return ok;
 }
 } // namespace
@@ -180,7 +183,7 @@ int main (int argc, char** argv)
             ok = write (root, outDir.getChildFile (prefix + name + ".png"), scale) && ok;
         };
 
-        root.main().selectEffect (4);  // Reverb, as in the mockup
+        root.main().selectEffect (8);  // Reverb, as in the mockup
         snap ("main");
 
         // The on-screen keyboard (the standalone's default), with a chord held.
@@ -242,6 +245,227 @@ int main (int argc, char** argv)
         session.discard();
         session.clearReferenceAudio();
         tmp.deleteRecursively();
+
+        // Synth features (batch 1): OSC 1 with a unison chord stack and frame spread, ENV 2 as a
+        // DAHDSR with stage curves, the EQ with its band modes; then LFO 1 as a delayed one-shot
+        // with the distortion filter; the mod matrix with Scaled by, Curve, Bipolar and Stereo;
+        // the header's voice settings.
+        proc.applyPreset ({ "Init", preset::defaultValues() });
+        auto set = [&] (const char* id, float v) { proc.setParameterValue (id, v); };
+        auto setChoice = [&] (const char* id, const char* text)
+        {
+            const auto& c = parameterList()[(size_t) findParamIndex (id)].choices;
+            set (id, (float) (std::find (c.begin(), c.end(), std::string (text)) - c.begin()));
+        };
+        set ("osc1_unison_voices", 5.0f);
+        setChoice ("osc1_unison_stack", "Major Chord");
+        set ("osc1_unison_frame_spread", 0.4f);
+        set ("env2_delay", 0.3f);
+        set ("env2_attack", 0.4f);
+        set ("env2_hold", 0.5f);
+        set ("env2_sustain", 0.5f);
+        set ("env2_attack_curve", -0.6f);
+        set ("env2_decay_curve", 0.7f);
+        set ("env2_release_curve", 0.5f);
+        set ("eq_enable", 1.0f);
+        setChoice ("eq_low_mode", "High-pass");
+        set ("eq_low_resonance", 0.5f);
+        setChoice ("eq_mid_mode", "Notch");
+        set ("eq_high_gain", 4.0f);
+        root.main().selectSource (1);
+        root.main().selectEffect (6);  // EQ
+        snap ("main-synth-features");
+
+        setChoice ("lfo1_mode", "One-shot");
+        setChoice ("lfo1_shape", "Saw Down");
+        set ("lfo1_delay", 0.4f);
+        set ("lfo1_smooth", 0.1f);
+        set ("dist_enable", 1.0f);
+        setChoice ("dist_type", "Linear Fold");
+        setChoice ("dist_filter_mode", "Pre");
+        setChoice ("dist_filter_type", "Band-pass");
+        root.main().selectSource (4);
+        root.main().selectEffect (0);
+        snap ("main-lfo-distortion");
+
+        auto route = [&] (int n, const char* src, const char* dst, float amount)
+        {
+            const auto m = "mod" + juce::String (n) + "_";
+            setChoice ((m + "source").toRawUTF8(), src);
+            setChoice ((m + "destination").toRawUTF8(), dst);
+            set ((m + "amount").toRawUTF8(), amount);
+        };
+        route (1, "LFO 1", "osc1_fine", 0.3f);
+        setChoice ("mod1_scale_source", "Mod Wheel");
+        route (2, "Env 2", "filter1_cutoff", 0.45f);
+        set ("mod2_curve", 0.5f);
+        set ("mod2_bipolar", 1.0f);
+        route (3, "Stereo", "osc1_fine", 0.15f);
+        route (4, "Velocity", "dist_drive", -0.3f);
+        set ("mod4_curve", -0.5f);
+        setChoice ("mod4_scale_source", "Macro 1");
+        route (64, "Note in Octave", "osc2_position", 0.6f);
+        root.show (ui::EditorRoot::Overlay::ModMatrix);
+        snap ("mod-matrix-features");
+        root.show (ui::EditorRoot::Overlay::None);
+
+        setChoice ("voice_priority", "Highest");
+        set ("glide_time", 0.12f);
+        set ("glide_slope", 0.4f);
+        set ("glide_octave_scale", 1.0f);
+        snap ("main");  // refresh, then the pop-over over the whole editor
+        {
+            // The pop-over's content where the call-out puts it (a call-out closes at once when headless).
+            auto& header = root.headerBar();
+            auto content = header.makeVoiceSettings();
+            const auto anchor = ed->getLocalArea (&header, header.voiceSettingsAnchor());
+            content->setTopLeftPosition (juce::jmin (anchor.getCentreX() - content->getWidth() / 2, ed->getWidth() - content->getWidth() - 8),
+                                         anchor.getBottom() + 2);
+            ed->addAndMakeVisible (*content);
+            pump ([] { return false; }, 150);
+            ok = write (*ed, outDir.getChildFile (prefix + "voice-settings.png"), scale) && ok;
+            ed->removeChildComponent (content.get());
+        }
+        // Batch 2: Blend and Notch Spread filters, the flanger, a reordered chain (Reverb first,
+        // Flanger before the Distortion), the output scope and spectrum, MIDI learn on a knob;
+        // then Filter FX; then the preset browser with favourites and authors.
+        proc.applyPreset ({ "Init", preset::defaultValues() });
+        setChoice ("filter1_type", "Blend 24");
+        set ("filter1_blend", 0.35f);
+        set ("filter1_cutoff", 1200.0f);
+        set ("filter1_resonance", 0.45f);
+        set ("filter2_enable", 1.0f);
+        setChoice ("filter2_type", "Notch Spread");
+        set ("filter2_cutoff", 1500.0f);
+        set ("filter2_spread", 1.2f);
+        set ("osc1_position", 0.4f);
+        set ("flanger_enable", 1.0f);
+        set ("reverb_enable", 1.0f);
+        set ("dist_enable", 1.0f);
+        set ("fxorder_reverb", 1.0f);
+        set ("fxorder_flanger", 2.0f);
+        set ("fxorder_dist", 3.0f);
+        set ("fxorder_comp", 4.0f);
+        set ("fxorder_chorus", 5.0f);
+        proc.setScopeEnabled (true);
+        {
+            // Play a note through the processor so the scope has something to draw.
+            juce::AudioBuffer<float> audio (2, 256);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100), 0);
+            for (int b = 0; b < 120; ++b)
+            {
+                proc.processBlock (audio, midi);
+                midi.clear();
+                if (b % 30 == 29)
+                    pump ([] { return false; }, 40);  // the scope pulls at 30 fps
+            }
+        }
+        proc.startMidiLearn (findParamIndex ("filter2_cutoff"));
+        root.main().selectSource (0);
+        root.main().selectEffect (3);  // Flanger
+        snap ("main-batch2");
+        proc.cancelMidiLearn();
+
+        set ("filterfx_enable", 1.0f);
+        setChoice ("filterfx_type", "Blend 12");
+        set ("filterfx_blend", 0.6f);
+        root.main().selectEffect (5);  // Filter FX
+        snap ("main-filterfx");
+        proc.setScopeEnabled (false);
+
+        {
+            // Favourites and authors. The browser reads the user's preset folder: mark two factory
+            // presets for the picture and restore the favourites file afterwards.
+            auto& store = session.presets();
+            const auto favFile = ui::PresetStore::defaultUserDir().getChildFile ("favourites.txt");
+            const bool hadFile = favFile.existsAsFile();
+            const auto before = favFile.loadFileAsString();
+            std::vector<juce::String> marked;
+            for (const auto& p : store.all())
+                if (marked.size() < 2 && ! p.favourite)
+                    marked.push_back (p.name);
+            for (const auto& n : marked)
+                store.setFavourite (n, true);
+            proc.presetName = marked.empty() ? juce::String ("Init") : marked.front();
+            root.show (ui::EditorRoot::Overlay::Presets);
+            pump ([] { return false; }, 2500);
+            snap ("preset-browser-favourites");
+            root.show (ui::EditorRoot::Overlay::None);
+            for (const auto& n : marked)
+                store.setFavourite (n, false);
+            if (hadFile)
+                favFile.replaceWithText (before);
+            else
+                favFile.deleteFile();
+            store.rescan();
+        }
+
+        root.main().selectSource (0);
+        root.main().selectEffect (8);
+        proc.applyPreset ({ "Init", preset::defaultValues() });
+        snap ("main");
+        // The wavetable editor (docs/design/wavetable-editor): a 64-frame table that turns from a
+        // stacked saw into a hollow square, frame 12 current and 12 to 20 selected, in each mode.
+        {
+            WavetableData table;
+            table.name = "Saw Stack, edited";
+            table.description = "Bright stacked saw that thins to a hollow square as position rises.";
+            table.numFrames = 64;
+            for (int f = 0; f < 64; ++f)
+            {
+                const float m = (float) f / 63.0f;
+                wt::Partials p;
+                for (int k = 1; k <= 128; ++k)
+                {
+                    const float saw = 1.0f / (float) k, square = k % 2 ? 1.0f / (float) k : 0.0f;
+                    p.level[(size_t) k - 1] = (saw * (1.0f - m) + square * m) * (k > 40 ? 0.4f : 1.0f);
+                    p.phase[(size_t) k - 1] = k % 2 ? 0.0f : (k % 4 == 0 ? 0.5f : -0.5f) * (k < 20 ? 1.0f : 0.2f);
+                }
+                auto frame = wt::synthesise (p);
+                wt::smooth (frame, 96);
+                wt::normalize (frame, 0.9f);
+                table.samples.insert (table.samples.end(), frame.begin(), frame.end());
+            }
+            proc.setUserWavetable (0, table);
+            proc.setParameterValue ("osc1_wavetable", (float) (choices::wavetables().size() - 1));
+            proc.setParameterValue ("osc1_position", 11.0f / 63.0f);
+            root.openWavetableEditor (0);
+            if (auto* we = root.wavetableEditor())
+            {
+                auto& doc = we->document();
+                doc.setCurrent (11);
+                doc.selectRange (11, 19);
+                snap ("wavetable-draw");
+                we->setMode (ui::WavetableEditor::Mode::Harmonics);
+                snap ("wavetable-harmonics");
+                // A sung "ah" at C3 (2.4 s, 48 kHz, mono), made here: three formants over a buzz.
+                wt::AudioSource src;
+                src.name = "vowel_ah_C3.wav";
+                src.sampleRate = 48000.0;
+                src.mono.resize ((size_t) (2.4 * 48000.0));
+                for (size_t i = 0; i < src.mono.size(); ++i)
+                {
+                    const double t = (double) i / 48000.0;
+                    double v = 0.0;
+                    for (int k = 1; k <= 30; ++k)
+                    {
+                        const double fk = 130.81 * k;
+                        const double env = std::exp (-std::pow ((fk - 800.0) / 200.0, 2.0)) + 0.5 * std::exp (-std::pow ((fk - 1150.0) / 200.0, 2.0))
+                                           + 0.25 * std::exp (-std::pow ((fk - 2900.0) / 300.0, 2.0)) + 0.6 / k;
+                        v += env * std::sin (2.0 * 3.14159265358979 * fk * t);
+                    }
+                    const double amp = std::min (1.0, t / 0.15) * std::min (1.0, (2.4 - t) / 0.4) * (0.8 + 0.2 * std::sin (2.0 * 3.14159 * 5.0 * t));
+                    src.mono[i] = (float) (0.25 * amp * v);
+                }
+                we->audioView().setSource (std::move (src));
+                we->setMode (ui::WavetableEditor::Mode::Audio);
+                snap ("wavetable-audio");
+                we->cancel();
+            }
+            pump ([] { return false; }, 100);
+            root.show (ui::EditorRoot::Overlay::None);
+        }
 
         ed.reset();
         session.setDark (userDark, false);

@@ -43,6 +43,8 @@ public:
     // the old one is freed here once the audio thread can no longer be using it.
     void setUserWavetable (int oscillator, std::unique_ptr<UserWavetable> table);
     const UserWavetable* getUserWavetable (int oscillator) const noexcept;
+    // Name and description of the current table (message thread; no rebuild, no swap).
+    void setUserWavetableInfo (int oscillator, const juce::String& name, const juce::String& description);
 
     // Renders into the buffer (overwrites it). MIDI events are applied sample-accurately.
     void process (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi) noexcept;
@@ -56,14 +58,17 @@ public:
 
 private:
     void noteOn (int note, float velocity) noexcept;
-    void noteOff (int note) noexcept;
-    void releaseVoice (Voice& v) noexcept;
+    void noteOff (int note, float releaseVelocity = 0.0f) noexcept;
+    void releaseVoice (Voice& v, float releaseVelocity = 0.0f) noexcept;
+    Voice* chooseVoice (int priority, int poly) noexcept;
+    int monoNoteForPriority (int priority) const noexcept;
     void updateControl (int n) noexcept;
     void renderChunk (float* L, float* R, int n) noexcept;
     Voice* newestVoice() noexcept;
     void computeGlobalSources (float* src) noexcept;
     bool isPerNoteSource (int source) const noexcept;
     void consumeUserWavetables() noexcept;
+    void advanceTableFades (int n) noexcept;
     void collectRetiredWavetables();
 
     const ParamIndices& P = ParamIndices::get();
@@ -99,12 +104,20 @@ private:
     };
     std::array<std::atomic<UserWavetable*>, kNumOscillators> pendingTables {};  // nullptr = no change
     std::array<const UserWavetable*, kNumOscillators> activeTables {};          // audio thread only
+    // A swapped-out table fades out over kTableFadeSeconds (live wavetable editing must not click).
+    // While it fades the next pending table waits. The audio thread publishes the tables it may
+    // still read, so the message thread never frees one of them.
+    static constexpr float kTableFadeSeconds = 0.02f;
+    std::array<const UserWavetable*, kNumOscillators> fadingTables {};          // audio thread only
+    std::array<int, kNumOscillators> fadeRemaining {}, fadeLength {};           // audio thread only
+    std::array<std::atomic<const UserWavetable*>, kNumOscillators * 2> tablesInUse {};
     std::array<std::unique_ptr<UserWavetable>, kNumOscillators> ownedTables;    // message thread: latest
     std::vector<RetiredTable> retiredTables;
     std::atomic<uint64_t> audioEpoch { 0 };  // blocks finished by the audio thread
 
     // MIDI / performance state
-    float pitchBendTarget = 0.0f, modWheelTarget = 0.0f, aftertouchTarget = 0.0f;
+    float pitchBendTarget = 0.0f, modWheelTarget = 0.0f, aftertouchTarget = 0.0f, slideTarget = 0.0f;
+    int roundRobinNext = 0;
     bool sustainPedal = false;
     std::array<int, 128> heldStack {};  // mono note priority (last pressed wins)
     std::array<float, 128> heldVelocity {};

@@ -13,6 +13,7 @@
 #include "ui/ModMatrixPage.h"
 #include "ui/PresetBrowser.h"
 #include "ui/SettingsPanel.h"
+#include "ui/wavetable/WavetableEditor.h"
 
 namespace autosynth::ui
 {
@@ -32,9 +33,13 @@ public:
         ModMatrix,
         More,
         Presets,
-        Settings
+        Settings,
+        Wavetable  // the wavetable editor, full window over the synth
     };
     void show (Overlay o);
+    // Opens the wavetable editor for an oscillator (0-based).
+    void openWavetableEditor (int oscillator);
+    WavetableEditor* wavetableEditor() const { return dynamic_cast<WavetableEditor*> (overlayComp.get()); }
     Overlay overlay() const noexcept { return current; }
 
     void paint (juce::Graphics&) override;
@@ -59,6 +64,7 @@ public:
     UiContext& context() noexcept { return ctx; }
     ChatPanel& chat() noexcept { return *chatPanel; }
     MainPage& main() noexcept { return *mainPage; }
+    Header& headerBar() noexcept { return *header; }
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -73,7 +79,9 @@ private:
     std::unique_ptr<KeysPanel> keysPanel;
     std::unique_ptr<juce::Component> overlayComp;
     Overlay current = Overlay::None;
+    int wavetableOsc = 0;
     int cpuTick = 0;
+    int lastLearnTarget = -1;
 };
 
 } // namespace autosynth::ui

@@ -59,7 +59,8 @@ public:
     // Navigation, wired by the editor root.
     std::function<void()> openModMatrix, openPresets, openMore, openSettings, closeOverlay;
     std::function<void()> onThemeChanged;
-    std::function<void()> toggleKeys;  // shows or hides the on-screen keyboard
+    std::function<void()> toggleKeys;
+    std::function<void (int oscillator)> openWavetableEditor;  // full window over the synth (0-based oscillator)  // shows or hides the on-screen keyboard
     std::function<void (const juce::String& text, bool sendNow)> askClaude;  // fills (or sends) the chat input
 
 private:
@@ -192,6 +193,14 @@ private:
 // Draws the knob graphic (also used by the mod matrix legend and tests).
 void paintKnob (juce::Graphics&, const Theme&, juce::Point<float> centre, float scale, float value01, float pending01,
                 float modDepth, bool dragOutline);
+
+// MIDI learn on a control's right-click menu: "MIDI learn" (the next CC from the host or a MIDI
+// device is mapped to the parameter), "Cancel MIDI learn", "Forget MIDI (CC n)".
+enum { kMenuMidiLearn = 900, kMenuMidiLearnCancel = 901, kMenuMidiForget = 902 };
+void addMidiLearnItems (juce::PopupMenu&, UiContext&, int paramIndex);
+bool handleMidiLearnItem (UiContext&, int paramIndex, int menuResult);  // true if it was a MIDI item
+// Right-click menu for toggles and menus: reset, MIDI learn / forget.
+void showMidiLearnMenu (juce::Component& target, UiContext&, int paramIndex);
 
 // A text button styled as in the mockups.
 std::unique_ptr<juce::TextButton> makeButton (const juce::String& text, bool primary = false, float fontPx = 13.0f);

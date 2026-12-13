@@ -106,11 +106,20 @@ std::vector<ParamSpec> buildBaseList()
                              "Poly plays chords. Mono plays one note at a time and retriggers envelopes on every note. "
                              "Legato is mono but only retriggers envelopes when no other key is held, and glides between held notes."));
     L.push_back (makeInt ("polyphony", "Polyphony", master, 1, kMaxPolyphony, 16, "voices",
-                          "Maximum number of notes that can sound at once in Poly mode. The oldest note is stolen when exceeded."));
+                          "Maximum number of notes that can sound at once in Poly mode. When more are played, a voice is stolen: "
+                          "see Voice Priority."));
+    L.push_back (makeChoice ("voice_priority", "Voice Priority", master, choices::voicePriorities(), 0,
+                             "Which notes are kept when voices run out. Poly reuses a releasing voice first, else steals: Newest = the "
+                             "oldest note, Oldest = the newest note, Highest = the lowest note, Lowest = the highest note, Round Robin = "
+                             "voices in turn (release tails overlap). Mono/Legato: which held key sounds (most recent, first, highest, lowest)."));
     L.push_back (makeSkewed ("glide_time", "Glide Time", master, 0.0f, 5.0f, 0.0f, 0.5f, "s",
                              "Portamento time: how long the pitch takes to slide from the previous note to the new one. 0 disables glide."));
     L.push_back (makeBool ("glide_always", "Glide Always", master, false,
                            "If on, glide on every note (also in Poly mode). If off, glide only between overlapping (legato) notes in Mono/Legato modes."));
+    L.push_back (makeFloat ("glide_slope", "Glide Slope", master, -1.0f, 1.0f, 0.0f, "",
+                            "Shape of the glide: 0 = steady; positive = fast at first, easing into the note; negative = slow at first.", false));
+    L.push_back (makeBool ("glide_octave_scale", "Glide Octave Scaled", master, false,
+                           "If on, Glide Time is per octave (wider jumps glide longer). If off, every glide takes Glide Time."));
     L.push_back (makeInt ("pitch_bend_range", "Pitch Bend Range", master, 0, 24, 2, "st",
                           "How far the pitch-bend wheel moves the pitch up or down, in semitones."));
     L.push_back (makeFloat ("velocity_sensitivity", "Velocity Sensitivity", master, 0.0f, 1.0f, 0.7f, "",
@@ -158,7 +167,8 @@ std::vector<ParamSpec> buildBaseList()
                                  "How the waveform's phase is distorted before playback. Bend pushes energy to one side of the cycle; "
                                  "Squeeze compresses the cycle toward the start; Sync restarts the wave several times per cycle (hard-sync sound); "
                                  "Mirror plays the cycle forward then backward; Quantize reduces amplitude resolution (lo-fi steps); "
-                                 "FM phase-modulates the wave with a sine at 2x the pitch."));
+                                 "FM phase-modulates the wave with a sine at 2x the pitch; Formant adds a vocal resonance that rises with the "
+                                 "amount (pitch stays); Pulse is pulse width for any wave (PWM on a square)."));
         L.push_back (makeFloat (o + "warp_amount", on + "Warp Amount", g, 0.0f, 1.0f, 0.0f, "",
                                 "Strength of the selected warp mode (0 = no effect)."));
         L.push_back (makeInt (o + "octave", on + "Octave", g, -4, 4, 0, "oct", "Shifts the oscillator up or down in octaves."));
@@ -173,6 +183,17 @@ std::vector<ParamSpec> buildBaseList()
                                 "Stereo width of the unison voices (0 = all centred, 1 = spread fully left to right)."));
         L.push_back (makeFloat (o + "unison_blend", on + "Unison Blend", g, 0.0f, 1.0f, 0.5f, "",
                                 "Balance between the centre unison voice (0) and the detuned side voices (1)."));
+        L.push_back (makeChoice (o + "unison_stack", on + "Unison Stack", g, choices::unisonStacks(), 0,
+                                 "Puts the unison voices (2 or more) at intervals as well as detuning them, cycling through the chord: "
+                                 "Octave 0/+12 st, Two Octaves 0/+12/+24, Power Chord 0/+7, Power Chord x2 0/+7/+12/+19, Major 0/+4/+7, "
+                                 "Minor 0/+3/+7; Harmonics: voice n plays n x the pitch; Odd Harmonics 1x, 3x, 5x...; Centre Down: the centre "
+                                 "voice drops 1 or 2 octaves."));
+        L.push_back (makeFloat (o + "unison_detune_power", on + "Unison Detune Power", g, -1.0f, 1.0f, 0.0f, "",
+                                "Spacing of the detuned unison voices: 0 = even; positive pushes them outwards (wider, rougher); negative "
+                                "gathers them near the centre (tighter, cleaner)."));
+        L.push_back (makeFloat (o + "unison_frame_spread", on + "Unison Frame Spread", g, -1.0f, 1.0f, 0.0f, "",
+                                "Fans the unison voices' wavetable positions out around Wavetable Position (+/-1 = half the table each way; "
+                                "0 = same frame)."));
         L.push_back (makeFloat (o + "phase", on + "Start Phase", g, 0.0f, 1.0f, 0.0f, "",
                                 "Where in the waveform cycle each note starts (0..1 of a cycle)."));
         L.push_back (makeFloat (o + "phase_random", on + "Phase Randomness", g, 0.0f, 1.0f, 1.0f, "",
@@ -218,7 +239,9 @@ std::vector<ParamSpec> buildBaseList()
         L.push_back (makeChoice (f + "type", fn + "Type", g, choices::filterTypes(), i == 1 ? 1 : 2,
                                  "Filter shape. Low-pass removes highs (darker), High-pass removes lows (thinner), Band-pass keeps a band "
                                  "around the cutoff, Notch removes a band, Comb adds metallic resonances at the cutoff pitch "
-                                 "(+ and - polarities), Formant imposes vowel-like resonances. 12/24 = gentle/steep slope (dB per octave)."));
+                                 "(+ and - polarities), Formant imposes vowel-like resonances, Blend morphs continuously from low-pass through "
+                                 "band-pass to high-pass (Blend knob), Notch Spread cuts two notches spaced around the cutoff (Spread knob). "
+                                 "12/24 = gentle/steep slope (dB per octave)."));
         L.push_back (makeSkewed (f + "cutoff", fn + "Cutoff", g, 20.0f, 20000.0f, i == 1 ? 8000.0f : 200.0f, 1000.0f, "Hz",
                                  "Cutoff or centre frequency of the filter. Lower values make a low-pass darker. "
                                  "For Formant it shifts the vowel formants up or down (1000 Hz = natural)."));
@@ -232,6 +255,11 @@ std::vector<ParamSpec> buildBaseList()
                                 "Formant filter only: morphs through the vowels A (0), E, I, O, U (1)."));
         L.push_back (makeFloat (f + "mix", fn + "Mix", g, 0.0f, 1.0f, 1.0f, "",
                                 "Dry/wet balance of the filter (0 = unfiltered, 1 = fully filtered)."));
+        L.push_back (makeFloat (f + "blend", fn + "Blend", g, 0.0f, 1.0f, 0.0f, "",
+                                "Blend 12/24 types only: morphs the response continuously, 0 = low-pass, 0.5 = band-pass, 1 = high-pass."));
+        L.push_back (makeFloat (f + "spread", fn + "Notch Spread", g, 0.0f, 3.0f, 1.0f, "oct",
+                                "Notch Spread type only: each of the two notches sits this many octaves below and above the cutoff "
+                                "(0 = one deep notch)."));
     }
 
     // ---- Envelopes --------------------------------------------------------------
@@ -242,8 +270,12 @@ std::vector<ParamSpec> buildBaseList()
         const std::string en = "Env " + std::to_string (i) + " ";
         const std::string role = i == 1 ? " Envelope 1 always controls the amplitude (volume) of each note."
                                         : " Use it as a mod-matrix source (\"Env " + std::to_string (i) + "\").";
+        L.push_back (makeSkewed (e + "delay", en + "Delay", g, 0.0f, 10.0f, 0.0f, 0.5f, "s",
+                                 "Time after the note starts before the attack begins (the envelope stays at 0 meanwhile)." + role));
         L.push_back (makeSkewed (e + "attack", en + "Attack", g, 0.0f, 10.0f, i == 1 ? 0.005f : 0.01f, 0.5f, "s",
-                                 "Time to rise from 0 to full after a note starts." + role));
+                                 "Time to rise from 0 to full after a note starts (after the delay)." + role));
+        L.push_back (makeSkewed (e + "hold", en + "Hold", g, 0.0f, 10.0f, 0.0f, 0.5f, "s",
+                                 "Time the envelope stays at full level after the attack, before the decay starts." + role));
         L.push_back (makeSkewed (e + "decay", en + "Decay", g, 0.0f, 10.0f, i == 1 ? 0.3f : 0.5f, 0.8f, "s",
                                  "Time to fall from full to the sustain level." + role));
         L.push_back (makeFloat (e + "sustain", en + "Sustain", g, 0.0f, 1.0f, i == 1 ? 0.8f : 0.0f, "",
@@ -251,7 +283,14 @@ std::vector<ParamSpec> buildBaseList()
         L.push_back (makeSkewed (e + "release", en + "Release", g, 0.0f, 20.0f, i == 1 ? 0.3f : 0.3f, 1.0f, "s",
                                  "Time to fall to 0 after the key is released." + role));
         L.push_back (makeFloat (e + "curve", en + "Curve", g, -1.0f, 1.0f, 0.0f, "",
-                                "Shape of the attack, decay and release segments: 0 = linear, positive = exponential/punchy, negative = slow-start/swelling." + role));
+                                "Shape of the attack, decay and release segments: 0 = linear, positive = exponential/punchy, negative = slow-start/swelling. "
+                                "Attack/Decay/Release Curve add to it per stage." + role));
+        L.push_back (makeFloat (e + "attack_curve", en + "Attack Curve", g, -1.0f, 1.0f, 0.0f, "",
+                                "Attack-only shape, added to Curve." + role));
+        L.push_back (makeFloat (e + "decay_curve", en + "Decay Curve", g, -1.0f, 1.0f, 0.0f, "",
+                                "Decay-only shape, added to Curve." + role));
+        L.push_back (makeFloat (e + "release_curve", en + "Release Curve", g, -1.0f, 1.0f, 0.0f, "",
+                                "Release-only shape, added to Curve." + role));
     }
 
     // ---- LFOs ----------------------------------------------------------------------
@@ -269,21 +308,29 @@ std::vector<ParamSpec> buildBaseList()
                                "If on, the LFO speed follows the host tempo using the Sync Rate division instead of Rate in Hz."));
         L.push_back (makeChoice (l + "sync_rate", ln + "Sync Rate", g, choices::syncDivisions(), 9,
                                  "Musical length of one LFO cycle when Tempo Sync is on (e.g. 1/4 = one quarter note; T = triplet, D = dotted)."));
-        L.push_back (makeChoice (l + "mode", ln + "Trigger Mode", g, { "Free", "Retrigger" }, 1,
-                                 "Free: the LFO runs continuously and all notes share its phase. Retrigger: the LFO restarts from its start phase on every note."));
+        L.push_back (makeChoice (l + "mode", ln + "Trigger Mode", g, choices::lfoModes(), 1,
+                                 "Free: runs continuously, all notes share its phase. Retrigger: restarts from Start Phase on every note. "
+                                 "One-shot: plays once from Start Phase to the end of the cycle and holds (an envelope). Sustain: plays up to "
+                                 "Start Phase, holds while the key is down, finishes the cycle on release. Loop: plays the cycle once, then "
+                                 "loops from Start Phase to the end."));
         L.push_back (makeFloat (l + "phase", ln + "Start Phase", g, 0.0f, 1.0f, 0.0f, "",
-                                "Phase offset of the LFO cycle (0..1)."));
+                                "Phase offset of the LFO cycle (0..1); the hold point in Sustain mode and the loop start in Loop mode."));
         L.push_back (makeSkewed (l + "fade", ln + "Fade In", g, 0.0f, 10.0f, 0.0f, 1.0f, "s",
-                                 "Time for the LFO depth to fade in after a note starts (0 = immediately full depth)."));
+                                 "Time for the LFO depth to fade in after a note starts, counted from the end of the delay (0 = immediately full depth)."));
+        L.push_back (makeSkewed (l + "delay", ln + "Delay", g, 0.0f, 10.0f, 0.0f, 1.0f, "s",
+                                 "Time after a note starts before the LFO moves (it holds its start value; in Free mode it has no effect until then)."));
+        L.push_back (makeSkewed (l + "smooth", ln + "Smooth", g, 0.0f, 2.0f, 0.0f, 0.2f, "s",
+                                 "Lag that rounds off the LFO's corners and steps (0 = exact shape)."));
     }
 
     // ---- Effects --------------------------------------------------------------------
     {
         const std::string g = "Distortion";
-        L.push_back (makeBool ("dist_enable", "Distortion On", g, false, "Turns the distortion effect on or off. Effects order: Distortion, Compressor, Chorus, Phaser, EQ, Delay, Reverb."));
-        L.push_back (makeChoice ("dist_type", "Distortion Type", g, { "Soft Clip", "Hard Clip", "Fold", "Tube", "Bitcrush" }, 0,
-                                 "Character of the distortion. Soft Clip is warm, Hard Clip is aggressive, Fold is metallic wavefolding, "
-                                 "Tube adds asymmetric even harmonics, Bitcrush reduces bit depth and sample rate."));
+        L.push_back (makeBool ("dist_enable", "Distortion On", g, false, "Turns the distortion effect on or off. The effect order is set by the Effect Order parameters."));
+        L.push_back (makeChoice ("dist_type", "Distortion Type", g, { "Soft Clip", "Hard Clip", "Fold", "Tube", "Bitcrush", "Linear Fold", "Downsample" }, 0,
+                                 "Character of the distortion. Soft Clip is warm, Hard Clip is aggressive, Fold is smooth (sine) wavefolding, "
+                                 "Tube adds asymmetric even harmonics, Bitcrush reduces bit depth and sample rate, Linear Fold folds at sharp "
+                                 "corners (harsher), Downsample only lowers the sample rate (more drive = lower, aliased grit)."));
         L.push_back (makeFloat ("dist_drive", "Distortion Drive", g, 0.0f, 48.0f, 12.0f, "dB", "Amount of gain driven into the distortion."));
         L.push_back (makeSkewed ("dist_tone", "Distortion Tone", g, 200.0f, 20000.0f, 12000.0f, 3000.0f, "Hz",
                                  "Low-pass filter after the distortion to tame harsh highs."));
@@ -292,6 +339,14 @@ std::vector<ParamSpec> buildBaseList()
                                  "Global: one distortion on the sum of all notes (chords intermodulate and get gritty). "
                                  "Per Voice: every note is distorted on its own (cleaner chords), and per-note modulation "
                                  "(envelopes, velocity, note, retriggered LFOs) of the distortion settings works note by note."));
+        L.push_back (makeChoice ("dist_filter_mode", "Distortion Filter", g, { "Off", "Pre", "Post" }, 0,
+                                 "Resonant filter in the distortion. Pre: before the shaper, so only that band is driven. Post: after it."));
+        L.push_back (makeChoice ("dist_filter_type", "Distortion Filter Type", g, { "Low-pass", "Band-pass", "High-pass" }, 0,
+                                 "Shape of the distortion filter (12 dB per octave)."));
+        L.push_back (makeSkewed ("dist_filter_cutoff", "Distortion Filter Cutoff", g, 20.0f, 20000.0f, 1000.0f, 1000.0f, "Hz",
+                                 "Cutoff or centre frequency of the distortion filter."));
+        L.push_back (makeFloat ("dist_filter_resonance", "Distortion Filter Resonance", g, 0.0f, 1.0f, 0.2f, "",
+                                "Emphasis at the distortion filter's cutoff."));
     }
     {
         const std::string g = "Compressor";
@@ -317,6 +372,27 @@ std::vector<ParamSpec> buildBaseList()
         L.push_back (makeFloat ("chorus_mix", "Chorus Mix", g, 0.0f, 1.0f, 0.5f, "", "Dry/wet balance of the chorus."));
     }
     {
+        const std::string g = "Flanger";
+        L.push_back (makeBool ("flanger_enable", "Flanger On", g, false,
+                               "Turns the flanger on or off. A flanger mixes in a very short, swept delay: a jet-like comb sweep."));
+        L.push_back (makeSkewed ("flanger_rate", "Flanger Rate", g, 0.01f, 10.0f, 0.25f, 0.5f, "Hz",
+                                 "Speed of the flanger sweep (used when Flanger Sync is off)."));
+        L.push_back (makeBool ("flanger_sync", "Flanger Sync", g, false,
+                               "If on, one flanger sweep lasts Flanger Division at the host tempo instead of following Flanger Rate."));
+        L.push_back (makeChoice ("flanger_division", "Flanger Division", g, choices::syncDivisions(), 12,
+                                 "Musical length of one flanger sweep when Flanger Sync is on."));
+        L.push_back (makeFloat ("flanger_depth", "Flanger Depth", g, 0.0f, 1.0f, 0.6f, "",
+                                "How far the sweep moves the delay around Flanger Delay (1 = from almost 0 to twice the delay)."));
+        L.push_back (makeSkewed ("flanger_delay", "Flanger Delay", g, 0.2f, 10.0f, 2.0f, 2.0f, "ms",
+                                 "Centre delay of the sweep. Shorter = higher, more metallic notches."));
+        L.push_back (makeFloat ("flanger_feedback", "Flanger Feedback", g, -0.95f, 0.95f, 0.5f, "",
+                                "Feedback of the delay. Positive and negative values resonate at different pitches; higher = more whistling."));
+        L.push_back (makeFloat ("flanger_stereo_phase", "Flanger Stereo Phase", g, 0.0f, 180.0f, 90.0f, "deg",
+                                "Offset between the left and right sweeps (0 = mono sweep, 180 = opposite, widest)."));
+        L.push_back (makeFloat ("flanger_mix", "Flanger Mix", g, 0.0f, 1.0f, 0.5f, "",
+                                "Dry/wet balance of the flanger; 0.5 gives the deepest notches."));
+    }
+    {
         const std::string g = "Phaser";
         L.push_back (makeBool ("phaser_enable", "Phaser On", g, false, "Turns the phaser on or off. A phaser sweeps notches through the spectrum."));
         L.push_back (makeSkewed ("phaser_rate", "Phaser Rate", g, 0.01f, 10.0f, 0.3f, 1.0f, "Hz", "Speed of the phaser sweep."));
@@ -326,15 +402,45 @@ std::vector<ParamSpec> buildBaseList()
         L.push_back (makeFloat ("phaser_mix", "Phaser Mix", g, 0.0f, 1.0f, 0.5f, "", "Dry/wet balance of the phaser."));
     }
     {
+        const std::string g = "Filter FX";
+        L.push_back (makeBool ("filterfx_enable", "Filter FX On", g, false,
+                               "Turns the effects-chain filter on or off: one stereo filter on the whole mix (all notes together), "
+                               "with the same types as Filter 1 and 2."));
+        L.push_back (makeChoice ("filterfx_type", "Filter FX Type", g, choices::filterTypes(), 1, "Filter shape; options as filter1_type."));
+        L.push_back (makeSkewed ("filterfx_cutoff", "Filter FX Cutoff", g, 20.0f, 20000.0f, 2000.0f, 1000.0f, "Hz",
+                                 "Cutoff or centre frequency of the effects filter."));
+        L.push_back (makeFloat ("filterfx_resonance", "Filter FX Resonance", g, 0.0f, 1.0f, 0.2f, "",
+                                "Emphasis at the cutoff of the effects filter (feedback for Comb)."));
+        L.push_back (makeFloat ("filterfx_drive", "Filter FX Drive", g, 0.0f, 24.0f, 0.0f, "dB",
+                                "Gain into the effects filter's saturation stage."));
+        L.push_back (makeFloat ("filterfx_blend", "Filter FX Blend", g, 0.0f, 1.0f, 0.0f, "",
+                                "Blend types: 0 = low-pass, 0.5 = band-pass, 1 = high-pass."));
+        L.push_back (makeFloat ("filterfx_spread", "Filter FX Spread", g, 0.0f, 3.0f, 1.0f, "oct",
+                                "Notch Spread type: octaves between the cutoff and each notch."));
+        L.push_back (makeFloat ("filterfx_formant", "Filter FX Vowel", g, 0.0f, 1.0f, 0.0f, "",
+                                "Formant type: morphs through the vowels A (0), E, I, O, U (1)."));
+        L.push_back (makeFloat ("filterfx_mix", "Filter FX Mix", g, 0.0f, 1.0f, 1.0f, "", "Dry/wet balance of the effects filter."));
+    }
+    {
         const std::string g = "EQ";
         L.push_back (makeBool ("eq_enable", "EQ On", g, false, "Turns the three-band equaliser on or off."));
-        L.push_back (makeSkewed ("eq_low_freq", "EQ Low Freq", g, 20.0f, 1000.0f, 120.0f, 150.0f, "Hz", "Corner frequency of the low shelf."));
+        L.push_back (makeChoice ("eq_low_mode", "EQ Low Mode", g, { "Shelf", "High-pass" }, 0,
+                                 "Low band: Shelf (uses EQ Low Gain) or High-pass (12 dB/oct, removes the lows)."));
+        L.push_back (makeSkewed ("eq_low_freq", "EQ Low Freq", g, 20.0f, 1000.0f, 120.0f, 150.0f, "Hz", "Corner frequency of the low band (shelf or high-pass)."));
         L.push_back (makeFloat ("eq_low_gain", "EQ Low Gain", g, -24.0f, 24.0f, 0.0f, "dB", "Boost or cut of the low shelf."));
-        L.push_back (makeSkewed ("eq_mid_freq", "EQ Mid Freq", g, 100.0f, 10000.0f, 1000.0f, 1000.0f, "Hz", "Centre frequency of the mid peak band."));
+        L.push_back (makeFloat ("eq_low_resonance", "EQ Low Resonance", g, 0.0f, 1.0f, 0.0f, "",
+                                "Bump at the low band's corner frequency (shelf or high-pass). 0 = smooth."));
+        L.push_back (makeChoice ("eq_mid_mode", "EQ Mid Mode", g, { "Peak", "Notch" }, 0,
+                                 "Mid band: Peak (uses EQ Mid Gain) or Notch (removes the band; width from EQ Mid Q)."));
+        L.push_back (makeSkewed ("eq_mid_freq", "EQ Mid Freq", g, 100.0f, 10000.0f, 1000.0f, 1000.0f, "Hz", "Centre frequency of the mid band (peak or notch)."));
         L.push_back (makeFloat ("eq_mid_gain", "EQ Mid Gain", g, -24.0f, 24.0f, 0.0f, "dB", "Boost or cut of the mid band."));
         L.push_back (makeSkewed ("eq_mid_q", "EQ Mid Q", g, 0.1f, 10.0f, 0.7f, 1.0f, "Q", "Bandwidth of the mid band (higher = narrower)."));
-        L.push_back (makeSkewed ("eq_high_freq", "EQ High Freq", g, 1000.0f, 20000.0f, 8000.0f, 6000.0f, "Hz", "Corner frequency of the high shelf."));
+        L.push_back (makeChoice ("eq_high_mode", "EQ High Mode", g, { "Shelf", "Low-pass" }, 0,
+                                 "High band: Shelf (uses EQ High Gain) or Low-pass (12 dB/oct, removes the highs)."));
+        L.push_back (makeSkewed ("eq_high_freq", "EQ High Freq", g, 1000.0f, 20000.0f, 8000.0f, 6000.0f, "Hz", "Corner frequency of the high band (shelf or low-pass)."));
         L.push_back (makeFloat ("eq_high_gain", "EQ High Gain", g, -24.0f, 24.0f, 0.0f, "dB", "Boost or cut of the high shelf."));
+        L.push_back (makeFloat ("eq_high_resonance", "EQ High Resonance", g, 0.0f, 1.0f, 0.0f, "",
+                                "Bump at the high band's corner frequency (shelf or low-pass). 0 = smooth."));
         L.push_back (makeFloat ("eq_mix", "EQ Mix", g, 0.0f, 1.0f, 1.0f, "", "Dry/wet balance of the EQ."));
     }
     {
@@ -359,6 +465,15 @@ std::vector<ParamSpec> buildBaseList()
         L.push_back (makeFloat ("reverb_predelay", "Reverb Pre-Delay", g, 0.0f, 200.0f, 10.0f, "ms", "Gap before the reverb starts."));
         L.push_back (makeFloat ("reverb_width", "Reverb Width", g, 0.0f, 1.0f, 1.0f, "", "Stereo width of the reverb tail."));
         L.push_back (makeFloat ("reverb_mix", "Reverb Mix", g, 0.0f, 1.0f, 0.25f, "", "Dry/wet balance of the reverb."));
+    }
+    {
+        const std::string g = "Effect Order";
+        const auto& fx = choices::effects();
+        for (size_t i = 0; i < fx.size(); ++i)
+            L.push_back (makeInt ("fxorder_" + fx[i].id, fx[i].name + " Position", g, 1, (int) fx.size(), (int) i + 1, "position",
+                                  "Place of the " + fx[i].name + " in the effects chain (1 = first). Effects run in ascending "
+                                  "position; equal positions keep the default order. Global distortion placed after another effect "
+                                  "runs without oversampling; Per Voice distortion always comes first."));
     }
 
     // Choice/bool/int parameters are never modulatable (they switch modes).
@@ -392,7 +507,23 @@ const std::vector<std::string>& wavetables()
 }
 const std::vector<std::string>& warpModes()
 {
-    static const std::vector<std::string> c { "Off", "Bend", "Squeeze", "Sync", "Mirror", "Quantize", "FM" };
+    static const std::vector<std::string> c { "Off", "Bend", "Squeeze", "Sync", "Mirror", "Quantize", "FM", "Formant", "Pulse" };
+    return c;
+}
+const std::vector<std::string>& unisonStacks()
+{
+    static const std::vector<std::string> c { "Normal", "Octave", "Two Octaves", "Power Chord", "Power Chord x2", "Major Chord",
+                                              "Minor Chord", "Harmonics", "Odd Harmonics", "Centre Down 1 Oct", "Centre Down 2 Oct" };
+    return c;
+}
+const std::vector<std::string>& voicePriorities()
+{
+    static const std::vector<std::string> c { "Newest", "Oldest", "Highest", "Lowest", "Round Robin" };
+    return c;
+}
+const std::vector<std::string>& lfoModes()
+{
+    static const std::vector<std::string> c { "Free", "Retrigger", "One-shot", "Sustain", "Loop" };
     return c;
 }
 const std::vector<std::string>& oscDestinations()
@@ -403,7 +534,15 @@ const std::vector<std::string>& oscDestinations()
 const std::vector<std::string>& filterTypes()
 {
     static const std::vector<std::string> c { "Low-pass 12", "Low-pass 24", "High-pass 12", "High-pass 24", "Band-pass 12",
-                                              "Band-pass 24", "Notch", "Comb +", "Comb -", "Formant" };
+                                              "Band-pass 24", "Notch", "Comb +", "Comb -", "Formant", "Blend 12", "Blend 24",
+                                              "Notch Spread" };
+    return c;
+}
+const std::vector<EffectInfo>& effects()
+{
+    static const std::vector<EffectInfo> c { { "dist", "Distortion" }, { "comp", "Compressor" }, { "chorus", "Chorus" },
+                                             { "flanger", "Flanger" },  { "phaser", "Phaser" },   { "filterfx", "Filter FX" },
+                                             { "eq", "EQ" },            { "delay", "Delay" },     { "reverb", "Reverb" } };
     return c;
 }
 const std::vector<std::string>& lfoShapes()
@@ -421,7 +560,7 @@ const std::vector<std::string>& modSources()
 {
     static const std::vector<std::string> c { "None", "Env 1", "Env 2", "Env 3", "Env 4", "LFO 1", "LFO 2", "LFO 3", "LFO 4",
                                               "Velocity", "Note", "Mod Wheel", "Pitch Bend", "Aftertouch", "Random",
-                                              "Macro 1", "Macro 2", "Macro 3", "Macro 4" };
+                                              "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Note in Octave", "Stereo", "Slide", "Lift" };
     return c;
 }
 const std::vector<std::string>& modDestinations()
@@ -449,6 +588,11 @@ const std::vector<ParamSpec>& parameterList()
 {
     static const std::vector<ParamSpec> list = []
     {
+        const std::string modSourceRanges =
+            "Envelopes, Velocity, Mod Wheel, Aftertouch, Macros, Note in Octave (the note's place in its octave, C = 0 up to B), "
+            "Slide (CC 74) and Lift (release velocity, 0 until the key is released) are 0..1; LFOs, Note (relative to middle C), "
+            "Pitch Bend and Random are -1..1; Stereo is +1 in the left channel and -1 in the right (it splits oscillator and filter "
+            "destinations into two channels and is 0 elsewhere).";
         auto L = baseList();
         for (int i = 1; i <= kNumModSlots; ++i)
         {
@@ -456,14 +600,24 @@ const std::vector<ParamSpec>& parameterList()
             const std::string m = "mod" + std::to_string (i) + "_";
             const std::string mn = "Mod " + std::to_string (i) + " ";
             L.push_back (makeChoice (m + "source", mn + "Source", g, choices::modSources(), 0,
-                                     "Modulation source for slot " + std::to_string (i) + ". Envelopes and Velocity/Mod Wheel/Aftertouch/Macros are 0..1; "
-                                     "LFOs, Note (relative to middle C), Pitch Bend and Random are -1..1. Options: " + choiceListText (choices::modSources()) + "."));
+                                     "Modulation source for slot " + std::to_string (i) + ". " + modSourceRanges + " Options: "
+                                         + choiceListText (choices::modSources()) + "."));
             L.push_back (makeChoice (m + "destination", mn + "Destination", g, choices::modDestinations(), 0,
                                      "Parameter id that slot " + std::to_string (i) + " modulates (\"none\" = slot unused). Any parameter "
                                      "marked modulatable can be a destination."));
             L.push_back (makeFloat (m + "amount", mn + "Amount", g, -1.0f, 1.0f, 0.0f, "",
                                     "Depth of slot " + std::to_string (i) + ": the source times this amount is added to the destination's "
                                     "normalised knob position (1 = the full knob range).", false));
+            L.push_back (makeChoice (m + "scale_source", mn + "Scaled By", g, choices::modSources(), 0,
+                                     "Optional second source that scales slot " + std::to_string (i) + ": the amount is multiplied by this "
+                                     "source's value (e.g. Mod Wheel so the wheel fades an LFO's vibrato in). None = not scaled."));
+            L.push_back (makeFloat (m + "curve", mn + "Curve", g, -1.0f, 1.0f, 0.0f, "",
+                                    "Bends the source of slot " + std::to_string (i) + " before it is applied: 0 = straight; positive = "
+                                    "stays small and rises late (exponential feel); negative = rises early and flattens out. Applied to "
+                                    "the size of the source, so -1..1 sources bend symmetrically.", false));
+            L.push_back (makeBool (m + "bipolar", mn + "Bipolar", g, false,
+                                   "If on, a 0..1 source of slot " + std::to_string (i) + " is centred to -1..1, so it moves the destination "
+                                   "both ways around its knob setting. No effect on sources that are already -1..1."));
         }
         for (auto& p : L)
             if (p.unit.empty())

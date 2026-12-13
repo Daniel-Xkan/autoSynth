@@ -62,13 +62,66 @@ level graph on its own thread with a separate processor instance.
 - `build/autosynth_ui_snapshot --out snaps` renders every state in both themes to PNGs
   (`main-keys` is the main window with the on-screen keyboard).
 - No MIDI keyboard? The standalone shows the on-screen keyboard: click the editor, press A to K.
+- Wavetable editor: click OSC 1's stacked frames, draw with Curve / Line / Freehand, hold
+  "Hold to play C3" to hear it, try Harmonics and From audio (drop any audio file), then Cancel or
+  Done. `wavetable-draw`, `-harmonics` and `-audio` in the snapshot tool show it.
 
 ## Engine upgrades in the editor
 - **User wavetables**: each oscillator's wavetable menu ends with *Import wavetable...* (a `.wav`,
   single cycle or multi-frame). It calls `AutoSynthProcessor::loadUserWavetableFile` on the message
   thread (decoding and mip-mapping never run on the audio thread); the oscillator switches to
   "User", the menu shows the table's name and the wavetable view draws its frames.
+- **Voices and glide** (mode, polyphony, voice priority, glide time, slope, per-octave, always): click Voices or Glide in the header for a pop-over.
 - **Oversampling**: header menu. **Distortion mode**: Distortion panel.
+
+## Batch 2: effects order, filters, favourites, MIDI learn, scope
+- **FX tab strip** lists the effects in chain order. Drag a tab sideways to move the effect; an ink
+  marker shows where it lands, and the release writes every `fxorder_*` position in one undo step.
+  New panels: Flanger and Filter FX (its *Type* menu has every filter type).
+- **Filters** have six slots: Cutoff, Reso, Blend, Drive, Key, Mix. With *Notch Spread* the Blend
+  slot becomes Spread (octaves). The filter curve draws the blended response.
+- **Preset browser**: a star column (click to toggle a favourite; kept in `favourites.txt` in the
+  user preset folder), *Show: Favourites* in the side bar, and "by author" in the detail line. The
+  save dialog has an author field (remembered; the search covers authors).
+- **MIDI learn**: right-click any knob, menu or switch: *MIDI learn* (the value reads "Learn CC"
+  until a controller moves; *Cancel MIDI learn* stops), *Forget MIDI (CC n)*. Host and device MIDI
+  only: the on-screen keyboard's events are merged after the learn pass. The audio thread writes
+  the value and queues the parameter in a lock-free FIFO; the editor timer tells the host, so
+  automation recording sees CC moves only while the editor is open. The map is saved in the plugin
+  state (`"midi_map": {"filter1_cutoff": 74}`), not in presets.
+- **Scope** (switch at the bottom of the FX band, saved in the plugin state): the audio thread
+  pushes a mono sum into a lock-free FIFO (8192 samples, dropped when full, only while enabled);
+  the panel reads it at 30 Hz while visible and draws about 20 ms of waveform from a rising zero
+  crossing and a 4096-point Hann FFT spectrum (20 Hz-20 kHz, -84..0 dB, 3 dB per frame fall-back).
+- Known limits: a global distortion moved after another effect runs at the host rate (no
+  oversampling); Per Voice distortion always comes first.
+- Screenshots: `main-batch2`, `main-filterfx`, `preset-browser-favourites` in
+  `docs/design/screenshots/`.
+
+## Wavetable editor
+Design: [design/wavetable-editor/WAVETABLE_EDITOR.md](design/wavetable-editor/WAVETABLE_EDITOR.md),
+screenshots in `design/wavetable-editor/screenshots/`. Open it from an oscillator: the wavetable
+menu's *Edit wavetable...*, or click the oscillator's stacked frames. It covers the whole window
+(the on-screen keyboard stays below it when shown).
+- Code: `source/wavetable/` (no UI: `FrameDsp` partials, shaping tools and starting shapes;
+  `WavetableDocument` frames, selection and undo; `AudioSlicer` audio to frames, with YIN pitch
+  from the analysis library in `PitchDetect.cpp`), `source/ui/draw/` (the reusable drawing tools:
+  `DrawMath` and `DrawCanvas`, freehand / line / curve with snap, meant for a drawable LFO too) and
+  `source/ui/wavetable/` (`WavetableEditSession` links the document to an oscillator;
+  `WavetableEditor` and `WavetablePanels` are the screen).
+- Live sound: the first edit switches the oscillator to "User"; changes are pushed about 30 times
+  a second, rebuilding only the frames that changed (`UserWavetable::createIncremental`), on the
+  message thread. `SynthEngine` takes the new table at the next block and fades the old one out
+  over 20 ms (no click, no allocation on the audio thread); old tables are freed only once the
+  audio thread no longer lists them as playing or fading. **Cancel** puts back the table and the
+  wavetable choice from when the editor opened; **Done**, "← OSC n", Esc or closing the window
+  keep the edits.
+- Between frames: Crossfade (default), Step (nearest frame) and Spectral (at build time, up to 8
+  frames generated between each pair by blending the levels and phases of every partial, so the
+  oscillator crossfades through them). Saved with the table.
+- Frame model for later engines: frames are plain 2048-sample vectors (`WavetableDocument::frame`)
+  and `wt::analyse` gives levels and phases of partials 1 to 1024, so a spectral morph engine can
+  read either.
 
 ## Reference audio and listening (phase 4)
 *Reference audio* in the chat input picks a `.wav` for the AI to match

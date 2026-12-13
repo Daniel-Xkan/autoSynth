@@ -73,16 +73,27 @@ juce::String parameterListToJson (const std::vector<ParamSpec>& list);
 bool parameterListFromJson (const juce::String& json, std::vector<ParamSpec>& out, juce::String& error);
 
 // Shared choice lists (also used by the engine).
+// An effect of the master chain: its parameter id prefix and display name, in default order.
+struct EffectInfo
+{
+    std::string id;    // "dist", "comp", ... (parameters "<id>_*", position "fxorder_<id>")
+    std::string name;  // "Distortion", ...
+};
+
 namespace choices
 {
     const std::vector<std::string>& wavetables();
     const std::vector<std::string>& warpModes();
+    const std::vector<std::string>& unisonStacks();
+    const std::vector<std::string>& voicePriorities();
+    const std::vector<std::string>& lfoModes();
     const std::vector<std::string>& oscDestinations();
     const std::vector<std::string>& filterTypes();
     const std::vector<std::string>& lfoShapes();
     const std::vector<std::string>& syncDivisions();
     const std::vector<std::string>& modSources();
     const std::vector<std::string>& modDestinations();  // "none" + ids of modulatable params
+    const std::vector<EffectInfo>& effects();           // master effects in their default order
 }
 
 constexpr int kNumOscillators = 3;
@@ -90,9 +101,10 @@ constexpr int kNumFilters = 2;
 constexpr int kNumEnvelopes = 4;
 constexpr int kNumLfos = 4;
 constexpr int kNumMacros = 4;
-constexpr int kNumModSlots = 16;
+constexpr int kNumModSlots = 64;
 constexpr int kMaxUnison = 16;
 constexpr int kMaxPolyphony = 32;
+constexpr int kNumEffects = 9;  // choices::effects().size()
 
 // Musical length of a sync division, in quarter notes.
 double syncDivisionInBeats (int index);

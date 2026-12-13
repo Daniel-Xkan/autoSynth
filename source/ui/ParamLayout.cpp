@@ -2,6 +2,7 @@
 
 #include "ui/Format.h"
 
+#include <algorithm>
 #include <map>
 
 namespace autosynth::ui
@@ -83,7 +84,7 @@ std::set<int> MainLayout::placed() const
     std::set<int> s;
     auto addSection = [&] (const Section& sec)
     {
-        for (int p : { sec.enableParam, sec.menuParam })
+        for (int p : { sec.enableParam, sec.menuParam, sec.orderParam })
             if (p >= 0)
                 s.insert (p);
         for (const auto& slot : sec.slots)
@@ -98,6 +99,7 @@ std::set<int> MainLayout::placed() const
     for (int p : { masterVolume, polyphony, glideTime })
         if (p >= 0)
             s.insert (p);
+    s.insert (voiceSettings.begin(), voiceSettings.end());
     s.insert (modMatrix.begin(), modMatrix.end());
     return s;
 }
@@ -115,14 +117,17 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
         s.prefix = o;
         s.enableParam = find (o + "enable");
         s.menuParam = find (o + "wavetable");
+        // Two rows of five: the tone, then the unison stack.
         add (s.slots, find, specs, o + "position", "Position");
         add (s.slots, find, specs, o + "warp_amount", "Warp");
         add (s.slots, find, specs, o + "level", "Level");
         add (s.slots, find, specs, o + "pan", "Pan");
+        add (s.slots, find, specs, o + "semitone", "Semi");
         add (s.slots, find, specs, o + "unison_voices", "Unison");
         add (s.slots, find, specs, o + "unison_detune", "Detune");
         add (s.slots, find, specs, o + "unison_spread", "Spread");
-        add (s.slots, find, specs, o + "semitone", "Semi");
+        add (s.slots, find, specs, o + "unison_stack", "Stack");
+        add (s.slots, find, specs, o + "unison_frame_spread", "Frames");
         L.oscillators.push_back (std::move (s));
     }
 
@@ -142,6 +147,11 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
         s.menuParam = find (f + "type");
         add (s.slots, find, specs, f + "cutoff", "Cutoff");
         add (s.slots, find, specs, f + "resonance", "Reso");
+        // Blend (LP -> BP -> HP); the Notch Spread type shows its spread in the same place.
+        add (s.slots, find, specs, f + "blend", "Blend", f + "spread", f + "type");
+        if (! s.slots.empty() && s.slots.back().altWhen >= 0)
+            s.slots.back().altWhenValue = (int) std::distance (choices::filterTypes().begin(),
+                                                               std::find (choices::filterTypes().begin(), choices::filterTypes().end(), "Notch Spread"));
         add (s.slots, find, specs, f + "drive", "Drive");
         add (s.slots, find, specs, f + "keytrack", "Key");
         add (s.slots, find, specs, f + "mix", "Mix");
@@ -154,6 +164,7 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
         Section s;
         s.title = "ENV " + juce::String (n);
         s.prefix = e;
+        // Row 1: the ADSR; row 2: delay, hold and the stage curves (DAHDSR).
         add (s.slots, find, specs, e + "attack", "Attack");
         add (s.slots, find, specs, e + "decay", "Decay");
         add (s.slots, find, specs, e + "sustain", "Sustain");
@@ -162,6 +173,11 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
             add (s.slots, find, specs, "velocity_sensitivity", "Velocity");  // envelope 1 is the amp envelope
         else
             add (s.slots, find, specs, e + "curve", "Curve");
+        add (s.slots, find, specs, e + "delay", "Delay");
+        add (s.slots, find, specs, e + "hold", "Hold");
+        add (s.slots, find, specs, e + "attack_curve", "A curve");
+        add (s.slots, find, specs, e + "decay_curve", "D curve");
+        add (s.slots, find, specs, e + "release_curve", "R curve");
         L.envelopes.push_back (std::move (s));
     }
 
@@ -176,20 +192,28 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
         add (s.slots, find, specs, l + "sync", "Sync");
         add (s.slots, find, specs, l + "phase", "Phase");
         add (s.slots, find, specs, l + "fade", "Fade");
+        add (s.slots, find, specs, l + "mode", "Trigger");
+        add (s.slots, find, specs, l + "delay", "Delay");
+        add (s.slots, find, specs, l + "smooth", "Smooth");
         L.lfos.push_back (std::move (s));
     }
 
+    // Labels that would not fit under a knob.
+    static const std::map<std::string, const char*> shortLabels { { "eq_low_resonance", "Low Reso" }, { "eq_high_resonance", "High Reso" },
+                                                                  { "dist_filter_cutoff", "Filter Freq" }, { "dist_filter_resonance", "Filter Reso" },
+                                                                  { "dist_filter_type", "Filter Type" }, { "flanger_stereo_phase", "Stereo" },
+                                                                  { "filterfx_resonance", "Reso" } };
     // Effects: every parameter with the prefix gets a slot (new effect parameters appear automatically).
-    const std::pair<const char*, const char*> fx[] = { { "Distortion", "dist_" }, { "Chorus", "chorus_" }, { "Phaser", "phaser_" },
-                                                       { "Delay", "delay_" },     { "Reverb", "reverb_" }, { "EQ", "eq_" },
-                                                       { "Compressor", "comp_" } };
-    for (const auto& [title, prefix] : fx)
+    for (const auto& info : choices::effects())
     {
         Section s;
-        s.title = title;
-        s.prefix = prefix;
+        s.title = info.name;
+        s.prefix = info.id + "_";
         s.enableParam = find (s.prefix + "enable");
-        const int syncP = find (s.prefix + "sync"), timeP = find (s.prefix + "time"), divP = find (s.prefix + "division");
+        s.orderParam = find ("fxorder_" + info.id);
+        // Delay time / flanger rate show the sync division while sync is on.
+        const int syncP = find (s.prefix + "sync"), divP = find (s.prefix + "division");
+        const int timeP = find (s.prefix + "time") >= 0 ? find (s.prefix + "time") : find (s.prefix + "rate");
         for (size_t i = 0; i < specs.size(); ++i)
         {
             const juce::String id (specs[i].id);
@@ -198,7 +222,7 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
             if ((int) i == timeP && divP >= 0 && syncP >= 0)
                 add (s.slots, find, specs, id, {}, specs[(size_t) divP].id, specs[(size_t) syncP].id);
             else
-                add (s.slots, find, specs, id, {});
+                add (s.slots, find, specs, id, shortLabels.count (id.toStdString()) ? juce::String (shortLabels.at (id.toStdString())) : juce::String());
         }
         if (s.enableParam >= 0 || ! s.slots.empty())
             L.effects.push_back (std::move (s));
@@ -207,6 +231,10 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
     L.masterVolume = find ("master_volume");
     L.polyphony = find ("polyphony");
     L.glideTime = find ("glide_time");
+    // The header's voice settings pop-over (opened from "Voices" / "Glide").
+    for (const char* id : { "voice_mode", "polyphony", "voice_priority", "glide_time", "glide_slope", "glide_octave_scale", "glide_always" })
+        if (const int p = find (id); p >= 0)
+            L.voiceSettings.push_back (p);
 
     for (int n = 1;; ++n)
     {
@@ -214,7 +242,7 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
         const int src = find (m + "source"), dst = find (m + "destination"), amt = find (m + "amount");
         if (src < 0 && dst < 0 && amt < 0)
             break;
-        for (int p : { src, dst, amt })
+        for (int p : { src, dst, amt, find (m + "scale_source"), find (m + "curve"), find (m + "bipolar") })
             if (p >= 0)
                 L.modMatrix.push_back (p);
     }

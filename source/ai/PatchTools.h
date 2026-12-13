@@ -15,6 +15,7 @@
 #include "ai/AiTypes.h"
 #include "params/ParamSpec.h"
 
+#include <array>
 #include <vector>
 
 namespace autosynth::ai
@@ -46,6 +47,15 @@ struct ValueCheck
 
 ValueCheck validateValue (const ParamSpec& spec, const juce::var& requested);
 
+// An oscillator's own wavetable (made in the wavetable editor or imported), as the model sees it:
+// name and plain-English description only (no samples, to keep tokens low). frames 0 = none.
+struct UserTableInfo
+{
+    juce::String name, description;
+    int frames = 0;
+};
+using UserTables = std::array<UserTableInfo, kNumOscillators>;
+
 // Plain value -> JSON (choice label, bool, int or rounded float).
 juce::var valueToJson (const ParamSpec& spec, float plain);
 // Plain value -> short human text with unit, e.g. "800 Hz", "Low-pass 24", "on".
@@ -69,6 +79,8 @@ public:
     ToolOutcome execute (const juce::String& toolName, const juce::var& input);
 
     const std::vector<float>& patch() const noexcept { return values; }
+    // The oscillators' own tables: listed by get_patch, selectable by name in load_wavetable.
+    void setUserTables (const UserTables& t) { userTables = t; }
     void setPatch (std::vector<float> v) { values = std::move (v); }
 
     // Individual tools (also used directly by tests).
@@ -82,12 +94,13 @@ public:
 private:
     struct SlotIds
     {
-        int source, destination, amount;
+        int source, destination, amount, scaleSource, curve, bipolar;
     };
     static SlotIds slot (int index);  // 0-based
     bool setChecked (int paramIndex, const juce::var& v, juce::var& applied, juce::StringArray& adjustments, juce::String& error);
 
     std::vector<float> values;
+    UserTables userTables {};
     const PresetLibrary* presets;
     const std::vector<ParamSpec>& specs = parameterList();
 };
@@ -95,5 +108,8 @@ private:
 // The system prompt: role, rules and a compact catalogue of every parameter (id, range,
 // unit, default, description). Deterministic, so it caches well.
 juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs = parameterList());
+
+// Effect indices (choices::effects()) in the order the fxorder_* values put them.
+std::vector<int> effectOrder (const std::vector<float>& values);
 
 } // namespace autosynth::ai

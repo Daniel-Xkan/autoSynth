@@ -12,6 +12,10 @@ void EffectsChain::prepare (double sampleRate)
     distFactor = 0;  // re-applies the distortion's sample rate on next use
     for (auto& l : chorusLines)
         l.prepare ((int) (0.08f * sr));
+    for (auto& l : flangerLines)
+        l.prepare ((int) (0.025f * sr));
+    fxFilter.prepare (sr);
+    distHost.setSampleRate (sr, 1);
     for (auto& l : delayLines)
         l.prepare ((int) (4.0f * sr));
     for (auto& l : fdn)
@@ -31,6 +35,15 @@ void EffectsChain::reset()
 {
     for (auto& f : fades) f.gain = 0.0f;
     dist.reset();
+    distHost.reset();
+    orderPrimed = false;
+    orderGain = 1.0f;
+    for (int e = 0; e < kNumEffects; ++e)
+        current[(size_t) e] = wanted[(size_t) e] = e;
+    for (auto& l : flangerLines) l.reset();
+    flangerFb = {};
+    flangerPhase = 0.0f;
+    fxFilter.reset();
     compEnv = 0.0f;
     for (auto& l : chorusLines) l.reset();
     chorusFb = {};
@@ -49,13 +62,46 @@ void EffectsChain::reset()
     for (auto& l : diffusers) l.reset();
 }
 
+std::array<int, kNumEffects> EffectsChain::resolveOrder (const float* p) noexcept
+{
+    const auto& P = ParamIndices::get();
+    std::array<int, kNumEffects> o {};
+    for (int e = 0; e < kNumEffects; ++e)
+        o[(size_t) e] = e;
+    std::stable_sort (o.begin(), o.end(), [&] (int a, int b)
+                      { return std::lround (p[P.fxOrder[(size_t) a]]) < std::lround (p[P.fxOrder[(size_t) b]]); });
+    return o;
+}
+
+void EffectsChain::updateOrder (const float* p, bool perVoiceDistortion) noexcept
+{
+    wanted = resolveOrder (p);
+    if (! orderPrimed || (wanted != current && orderGain <= 0.0f))
+    {
+        const bool wasInChain = ! distortionBeforeChain();
+        current = wanted;
+        orderPrimed = true;
+        if (! wasInChain && ! (perVoiceDistortion || current[0] == kDist))
+            distHost.reset();
+    }
+    perVoiceDist = perVoiceDistortion;
+}
+
 void EffectsChain::process (float* L, float* R, int n, const float* p, double tempo) noexcept
 {
-    const int enableIds[7] = { P.distEnable, P.compEnable, P.chorusEnable, P.phaserEnable, P.eqEnable, P.delayEnable, P.reverbEnable };
-    const int mixIds[7] = { P.distMix, P.compMix, P.chorusMix, P.phaserMix, P.eqMix, P.delayMix, P.reverbMix };
+    const int enableIds[kNumEffects] = { P.distEnable, P.compEnable, P.chorusEnable, P.flangerEnable, P.phaserEnable,
+                                         P.filterFxEnable, P.eqEnable, P.delayEnable, P.reverbEnable };
+    const int mixIds[kNumEffects] = { P.distMix, P.compMix, P.chorusMix, P.flangerMix, P.phaserMix, P.filterFxMix, P.eqMix, P.delayMix, P.reverbMix };
 
-    for (int e = 1; e < 7; ++e)
+    for (int e : current)
     {
+        if (e == kDist)
+        {
+            // Fade advanced by the engine (advanceDistortionFade); here only when it sits later in the chain.
+            if (! distortionBeforeChain() && fades[0].gain > 0.0f)
+                distHost.process (L, R, n, distortionSettings (p, P, fades[0].gain * clamp01 (p[P.distMix])));
+            continue;
+        }
         bool justStarted = false;
         auto& fade = fades[(size_t) e];
         if (! fade.update (p[enableIds[e]] > 0.5f, n, sr, justStarted))
@@ -63,14 +109,70 @@ void EffectsChain::process (float* L, float* R, int n, const float* p, double te
         const float wet = fade.gain * clamp01 (p[mixIds[e]]);
         switch (e)
         {
-            case 1: compressor (L, R, n, p, wet); break;
-            case 2: chorus (L, R, n, p, wet); break;
-            case 3: phaser (L, R, n, p, wet); break;
-            case 4: eq (L, R, n, p, wet); break;
-            case 5: delay (L, R, n, p, wet, tempo); break;
-            default: reverb (L, R, n, p, wet); break;
+            case kComp:     compressor (L, R, n, p, wet); break;
+            case kChorus:   chorus (L, R, n, p, wet); break;
+            case kFlanger:  flanger (L, R, n, p, wet, tempo); break;
+            case kPhaser:   phaser (L, R, n, p, wet); break;
+            case kFilterFx: filterFx (L, R, n, p, wet); break;
+            case kEq:       eq (L, R, n, p, wet); break;
+            case kDelay:    delay (L, R, n, p, wet, tempo); break;
+            default:        reverb (L, R, n, p, wet); break;
         }
     }
+
+    // Order change: duck to silence (about 4 ms), switch (updateOrder), fade back in.
+    const float target = wanted == current ? 1.0f : 0.0f;
+    if (orderGain != 1.0f || target != 1.0f)
+    {
+        const float step = 1.0f / (0.004f * sr);
+        for (int i = 0; i < n; ++i)
+        {
+            orderGain = target > orderGain ? std::min (target, orderGain + step) : std::max (target, orderGain - step);
+            L[i] *= orderGain;
+            R[i] *= orderGain;
+        }
+    }
+}
+
+void EffectsChain::flanger (float* L, float* R, int n, const float* p, float wet, double tempo) noexcept
+{
+    const float rate = p[P.flangerSync] > 0.5f ? (float) (tempo / 60.0 / syncDivisionInBeats ((int) p[P.flangerDivision])) : p[P.flangerRate];
+    const float depth = 0.98f * clamp01 (p[P.flangerDepth]);
+    const float baseSamples = p[P.flangerDelay] * 0.001f * sr;
+    const float fb = std::clamp (p[P.flangerFeedback], -0.95f, 0.95f);
+    const float offset = p[P.flangerStereoPhase] / 360.0f;
+    const float maxSamples = (float) flangerLines[0].capacity();
+    float* bufs[2] = { L, R };
+    for (int s = 0; s < n; ++s)
+    {
+        flangerPhase += rate / sr;
+        flangerPhase -= std::floor (flangerPhase);
+        for (int c = 0; c < 2; ++c)
+        {
+            const float lfo = std::sin (kTwoPi * (flangerPhase + (c == 1 ? offset : 0.0f)));
+            const float d = std::clamp (baseSamples * (1.0f + depth * lfo), 1.0f, maxSamples);
+            auto& line = flangerLines[(size_t) c];
+            const float x = bufs[c][s];
+            line.push (x + fb * flangerFb[(size_t) c]);
+            const float y = line.read (d);
+            flangerFb[(size_t) c] = y;
+            bufs[c][s] = x + wet * (y - x);
+        }
+    }
+}
+
+void EffectsChain::filterFx (float* L, float* R, int n, const float* p, float wet) noexcept
+{
+    StereoMultiFilter::Settings s;
+    s.type = (int) p[P.filterFxType];
+    s.cutoff = std::clamp (p[P.filterFxCutoff], 20.0f, 20000.0f);
+    s.resonance = p[P.filterFxResonance];
+    s.driveDb = p[P.filterFxDrive];
+    s.blend = p[P.filterFxBlend];
+    s.spreadOct = p[P.filterFxSpread];
+    s.vowel = p[P.filterFxFormant];
+    fxFilter.update (-1, s);
+    fxFilter.process (L, R, n, wet, wet);
 }
 
 //==============================================================================
@@ -79,7 +181,10 @@ float EffectsChain::advanceDistortionFade (bool enabled, int n) noexcept
     bool justStarted = false;
     fades[0].update (enabled, n, sr, justStarted);
     if (justStarted)
+    {
         dist.reset();
+        distHost.reset();
+    }
     return fades[0].gain;
 }
 
@@ -92,7 +197,7 @@ void EffectsChain::distortion (float* L, float* R, int nOs, int factor, const fl
         distFactor = factor;
         dist.setSampleRate (sr * (float) factor, factor);
     }
-    dist.process (L, R, nOs, (int) p[P.distType], p[P.distDrive], p[P.distTone], fadeGain * clamp01 (p[P.distMix]));
+    dist.process (L, R, nOs, distortionSettings (p, P, fadeGain * clamp01 (p[P.distMix])));
 }
 
 void EffectsChain::compressor (float* L, float* R, int n, const float* p, float wet) noexcept
@@ -183,16 +288,26 @@ void EffectsChain::phaser (float* L, float* R, int n, const float* p, float wet)
 
 void EffectsChain::eq (float* L, float* R, int n, const float* p, float wet) noexcept
 {
-    const float vals[7] = { p[P.eqLowFreq], p[P.eqLowGain], p[P.eqMidFreq], p[P.eqMidGain],
-                            p[P.eqMidQ], p[P.eqHighFreq], p[P.eqHighGain] };
+    const float vals[12] = { p[P.eqLowFreq], p[P.eqLowGain], p[P.eqMidFreq], p[P.eqMidGain], p[P.eqMidQ], p[P.eqHighFreq],
+                             p[P.eqHighGain], p[P.eqLowMode], p[P.eqMidMode], p[P.eqHighMode], p[P.eqLowResonance], p[P.eqHighResonance] };
     if (! std::equal (std::begin (vals), std::end (vals), eqCache.begin()))
     {
         std::copy (std::begin (vals), std::end (vals), eqCache.begin());
+        const float lowQ = eqResonanceQ (vals[10]), highQ = eqResonanceQ (vals[11]);
         for (auto& ch : eqBands)
         {
-            ch[0].lowShelf (sr, vals[0], vals[1]);
-            ch[1].peak (sr, vals[2], vals[3], vals[4]);
-            ch[2].highShelf (sr, vals[5], vals[6]);
+            if (vals[7] > 0.5f)
+                ch[0].highPass (sr, vals[0], lowQ);
+            else
+                ch[0].lowShelf (sr, vals[0], vals[1], lowQ);
+            if (vals[8] > 0.5f)
+                ch[1].notch (sr, vals[2], vals[4]);
+            else
+                ch[1].peak (sr, vals[2], vals[3], vals[4]);
+            if (vals[9] > 0.5f)
+                ch[2].lowPass (sr, vals[5], highQ);
+            else
+                ch[2].highShelf (sr, vals[5], vals[6], highQ);
         }
     }
     float* bufs[2] = { L, R };

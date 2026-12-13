@@ -16,6 +16,7 @@ EditorRoot::EditorRoot (AutoSynthProcessor& proc, EditorSession& session) : ctx 
     ctx.openMore = [this] { show (Overlay::More); };
     ctx.openPresets = [this] { show (Overlay::Presets); };
     ctx.openSettings = [this] { show (Overlay::Settings); };
+    ctx.openWavetableEditor = [this] (int o) { openWavetableEditor (o); };
     ctx.closeOverlay = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<EditorRoot> (this)] { if (safe) safe->show (Overlay::None); }); };
     ctx.onThemeChanged = [this] { applyTheme(); };
     ctx.toggleKeys = [this] { setKeysShown (! keysShown()); };
@@ -55,6 +56,12 @@ EditorRoot::~EditorRoot()
     setLookAndFeel (nullptr);
 }
 
+void EditorRoot::openWavetableEditor (int oscillator)
+{
+    wavetableOsc = juce::jlimit (0, kNumOscillators - 1, oscillator);
+    show (Overlay::Wavetable);
+}
+
 void EditorRoot::show (Overlay o)
 {
     overlayComp.reset();
@@ -71,6 +78,7 @@ void EditorRoot::show (Overlay o)
             break;
         }
         case Overlay::Settings:  overlayComp = std::make_unique<SettingsPanel> (ctx); break;
+        case Overlay::Wavetable: overlayComp = std::make_unique<WavetableEditor> (ctx, wavetableOsc); break;
         case Overlay::None:      break;
     }
     if (overlayComp != nullptr)
@@ -121,7 +129,8 @@ void EditorRoot::resized()
     {
         case Overlay::ModMatrix:
         case Overlay::More:     overlayComp->setBounds (r); break;
-        case Overlay::Presets:  overlayComp->setBounds (getLocalBounds().withHeight (designHeight)); break;
+        case Overlay::Presets:
+        case Overlay::Wavetable: overlayComp->setBounds (getLocalBounds().withHeight (designHeight)); break;
         case Overlay::Settings: overlayComp->setBounds (chatArea); break;
         case Overlay::None:     break;
     }
@@ -179,6 +188,8 @@ void EditorRoot::refresh (bool force)
         m->update();
     else if (auto* more = dynamic_cast<MorePage*> (overlayComp.get()))
         more->update();
+    else if (auto* w = dynamic_cast<WavetableEditor*> (overlayComp.get()))
+        w->update();
     else if (auto* s = dynamic_cast<SettingsPanel*> (overlayComp.get()))
         s->update();
 }
@@ -192,7 +203,10 @@ void EditorRoot::changeListenerCallback (juce::ChangeBroadcaster*)
 
 void EditorRoot::timerCallback()
 {
-    refresh (false);
+    // Parameters moved by learned MIDI controllers: tell the host and the attachments.
+    ctx.proc.flushMidiLearnUpdates();
+    refresh (lastLearnTarget != ctx.proc.getMidiLearnTarget());
+    lastLearnTarget = ctx.proc.getMidiLearnTarget();
 
     // The host may restore a state that shows or hides the keyboard.
     if (ctx.proc.isKeyboardShown() != keysShown())
@@ -228,17 +242,19 @@ void EditorRoot::askToSave()
     auto* w = new juce::AlertWindow ("Save preset", "Saved to your presets folder.", juce::MessageBoxIconType::NoIcon, this);
     const auto suggested = ctx.proc.presetName == "Init" ? juce::String ("New Patch") : ctx.proc.presetName;
     w->addTextEditor ("name", suggested, "Name");
+    w->addTextEditor ("author", ctx.session.suggestedAuthor(), "Author");
     w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-    if (auto* e = w->getTextEditor ("name"))
-        e->setFont (fonts::barlow (15.0f));
+    for (auto* id : { "name", "author" })
+        if (auto* e = w->getTextEditor (id))
+            e->setFont (fonts::barlow (15.0f));
     juce::Component::SafePointer<EditorRoot> safe (this);
     w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int result)
     {
         if (safe == nullptr || result != 1)
             return;
         juce::String error;
-        if (safe->ctx.session.saveCurrent (w->getTextEditorContents ("name"), error) < 0)
+        if (safe->ctx.session.saveCurrent (w->getTextEditorContents ("name"), error, w->getTextEditorContents ("author")) < 0)
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Not saved", error);
         safe->refresh (true);
     }), true);

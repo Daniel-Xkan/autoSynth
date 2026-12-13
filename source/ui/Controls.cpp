@@ -168,8 +168,52 @@ void Knob::paint (juce::Graphics& g)
     g.drawText (label, juce::Rectangle<float> (0.0f, 41.0f, (float) getWidth(), 14.0f), juce::Justification::centred, false);
     g.setFont (fonts::barlow (12.0f, pend ? fonts::Weight::Medium : fonts::Weight::Regular));
     g.setColour (pend ? t.red : t.ink);
-    g.drawText (formatValue (s, pend ? ctx.view.pending[(size_t) index] : plain), juce::Rectangle<float> (0.0f, 55.0f, (float) getWidth(), 15.0f),
-                juce::Justification::centred, false);
+    const bool learning = ctx.proc.getMidiLearnTarget() == index;
+    g.drawText (learning ? juce::String ("Learn CC") : formatValue (s, pend ? ctx.view.pending[(size_t) index] : plain),
+                juce::Rectangle<float> (0.0f, 55.0f, (float) getWidth(), 15.0f), juce::Justification::centred, false);
+}
+
+//==============================================================================
+void addMidiLearnItems (juce::PopupMenu& menu, UiContext& ctx, int index)
+{
+    menu.addSeparator();
+    const int cc = ctx.proc.getMidiCcFor (index);
+    if (ctx.proc.getMidiLearnTarget() == index)
+        menu.addItem (kMenuMidiLearnCancel, "Cancel MIDI learn");
+    else
+        menu.addItem (kMenuMidiLearn, cc >= 0 ? "MIDI learn (now CC " + juce::String (cc) + ")" : juce::String ("MIDI learn"));
+    if (cc >= 0)
+        menu.addItem (kMenuMidiForget, "Forget MIDI (CC " + juce::String (cc) + ")");
+}
+
+bool handleMidiLearnItem (UiContext& ctx, int index, int result)
+{
+    switch (result)
+    {
+        case kMenuMidiLearn:       ctx.proc.startMidiLearn (index); return true;
+        case kMenuMidiLearnCancel: ctx.proc.cancelMidiLearn(); return true;
+        case kMenuMidiForget:      ctx.proc.forgetMidi (index); return true;
+        default: return false;
+    }
+}
+
+void showMidiLearnMenu (juce::Component& target, UiContext& ctx, int index)
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader (fullLabel (ctx.specs[(size_t) index]));
+    menu.addItem (1, "Reset to default");
+    addMidiLearnItems (menu, ctx, index);
+    juce::Component::SafePointer<juce::Component> safe (&target);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target), [safe, &ctx, index] (int r)
+    {
+        if (safe == nullptr || r == 0)
+            return;
+        if (r == 1)
+            ctx.setValue (index, ctx.specs[(size_t) index].defaultValue);
+        else
+            handleMidiLearnItem (ctx, index, r);
+        safe->repaint();
+    });
 }
 
 void Knob::mouseMove (const juce::MouseEvent& e)
@@ -240,6 +284,13 @@ void Knob::showMenu()
         {
             juce::PopupMenu sub;
             sub.addItem (100 + (int) i * 10, "Invert depth");
+            sub.addItem (102 + (int) i * 10, "Bipolar", true, mine[i].bipolar);
+            juce::PopupMenu curves;
+            const float c = mine[i].curve;
+            curves.addItem (103 + (int) i * 10, "Linear", true, std::abs (c) < 1.0e-3f);
+            curves.addItem (104 + (int) i * 10, "Rises late (+50%)", true, std::abs (c - 0.5f) < 1.0e-3f);
+            curves.addItem (105 + (int) i * 10, "Rises early (-50%)", true, std::abs (c + 0.5f) < 1.0e-3f);
+            sub.addSubMenu ("Curve", curves);
             sub.addItem (101 + (int) i * 10, "Remove");
             const int pct = (int) std::lround (mine[i].amount * 100.0f);
             menu.addSubMenu (mine[i].source + "  " + (pct > 0 ? "+" : "") + juce::String (pct) + "%", sub);
@@ -247,6 +298,7 @@ void Knob::showMenu()
     }
     if (s.modulatable)
         menu.addItem (2, "Open mod matrix");
+    addMidiLearnItems (menu, ctx, index);
     juce::Component::SafePointer<Knob> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe, mine] (int r)
     {
@@ -255,13 +307,23 @@ void Knob::showMenu()
         auto& self = *safe;
         if (r == 1)
             self.ctx.setValue (self.index, self.ctx.specs[(size_t) self.index].defaultValue);
+        else if (handleMidiLearnItem (self.ctx, self.index, r))
+            ;
         else if (r == 2 && self.ctx.openModMatrix)
             self.ctx.openModMatrix();
         else if (r >= 100)
         {
             const auto& route = mine[(size_t) ((r - 100) / 10)];
-            self.ctx.applyChanges ((r - 100) % 10 == 0 ? self.ctx.routes.setAmount (route.slot, -route.amount)
-                                                       : self.ctx.routes.remove (route.slot));
+            const auto& routes = self.ctx.routes;
+            switch ((r - 100) % 10)
+            {
+                case 0: self.ctx.applyChanges (routes.setAmount (route.slot, -route.amount)); break;
+                case 2: self.ctx.applyChanges (routes.setBipolar (route.slot, ! route.bipolar)); break;
+                case 3: self.ctx.applyChanges (routes.setCurve (route.slot, 0.0f)); break;
+                case 4: self.ctx.applyChanges (routes.setCurve (route.slot, 0.5f)); break;
+                case 5: self.ctx.applyChanges (routes.setCurve (route.slot, -0.5f)); break;
+                default: self.ctx.applyChanges (routes.remove (route.slot)); break;
+            }
         }
         self.repaint();
     });
@@ -342,6 +404,11 @@ void MenuLabel::mouseUp (const juce::MouseEvent& e)
 {
     if (! getLocalBounds().contains (e.getPosition()))
         return;
+    if (e.mods.isPopupMenu())
+    {
+        showMidiLearnMenu (*this, ctx, index);
+        return;
+    }
     const auto& s = ctx.specs[(size_t) index];
     juce::PopupMenu menu;
     const int cur = (int) std::lround (ctx.view.value (index));
@@ -394,7 +461,9 @@ void OnSquare::paint (juce::Graphics& g)
 
 void OnSquare::mouseUp (const juce::MouseEvent& e)
 {
-    if (getLocalBounds().contains (e.getPosition()))
+    if (e.mods.isPopupMenu())
+        showMidiLearnMenu (*this, ctx, index);
+    else if (getLocalBounds().contains (e.getPosition()))
         attachment.setValueAsCompleteGesture (isOn() ? 0.0f : 1.0f);
 }
 
@@ -444,7 +513,9 @@ void ToggleCell::paint (juce::Graphics& g)
 
 void ToggleCell::mouseUp (const juce::MouseEvent& e)
 {
-    if (getLocalBounds().contains (e.getPosition()))
+    if (e.mods.isPopupMenu())
+        showMidiLearnMenu (*this, ctx, index);
+    else if (getLocalBounds().contains (e.getPosition()))
         attachment.setValueAsCompleteGesture (ctx.view.value (index) > 0.5f ? 0.0f : 1.0f);
 }
 
@@ -491,7 +562,8 @@ void SlotCell::update()
 {
     if (alt)
     {
-        const bool useAlt = ctx.view.shown (s.altWhen) > 0.5f;
+        const bool useAlt = s.altWhenValue >= 0 ? (int) std::lround (ctx.view.shown (s.altWhen)) == s.altWhenValue
+                                                : ctx.view.shown (s.altWhen) > 0.5f;
         main->setVisible (! useAlt);
         alt->setVisible (useAlt);
     }

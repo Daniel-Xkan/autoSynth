@@ -30,6 +30,7 @@ struct Theme
 struct UiPrefs
 {
     bool dark = false;
+    juce::String author;  // last author name typed when saving a preset
 
     static juce::File defaultFile();
     static UiPrefs load (const juce::File& file = defaultFile());

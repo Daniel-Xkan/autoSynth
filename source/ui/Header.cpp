@@ -9,6 +9,60 @@ namespace autosynth::ui
 {
 
 //==============================================================================
+// Voice settings pop-over (from "Voices" / "Glide" in the header): voice mode, polyphony,
+// priority and the glide settings, as the same cells as the main page.
+class VoiceSettings final : public juce::Component, private juce::Timer
+{
+public:
+    explicit VoiceSettings (UiContext& c) : ctx (c)
+    {
+        const std::pair<const char*, const char*> labels[] = { { "voice_mode", "Mode" },         { "polyphony", "Voices" },
+                                                               { "voice_priority", "Priority" }, { "glide_time", "Glide" },
+                                                               { "glide_slope", "Slope" },       { "glide_octave_scale", "Per oct" },
+                                                               { "glide_always", "Always" } };
+        for (int p : buildMainLayout (ctx.specs).voiceSettings)
+        {
+            Slot slot;
+            slot.param = p;
+            slot.kind = kindFor (ctx.specs[(size_t) p]);
+            slot.label = shortLabel (ctx.specs[(size_t) p]);
+            for (const auto& [id, label] : labels)
+                if (ctx.specs[(size_t) p].id == id)
+                    slot.label = label;
+            addAndMakeVisible (cells.add (new SlotCell (ctx, slot)));
+        }
+        setSize (2 * kPad + juce::jmax (1, cells.size()) * Knob::cellWidth, kPad + 14 + 10 + Knob::cellHeight + kPad);
+        startTimerHz (15);
+    }
+
+    void resized() override
+    {
+        for (int i = 0; i < cells.size(); ++i)
+            cells[i]->setBounds (kPad + i * Knob::cellWidth, kPad + 24, Knob::cellWidth, Knob::cellHeight);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (ctx.theme().paper);
+        g.setColour (ctx.theme().ink);
+        g.drawRect (getLocalBounds(), 1);
+        drawSectionLabel (g, ctx.theme(), "VOICES AND GLIDE", juce::Rectangle<float> ((float) kPad, (float) kPad, 200.0f, 14.0f));
+    }
+
+private:
+    void timerCallback() override
+    {
+        for (auto* c : cells)
+            c->update();
+    }
+
+    static constexpr int kPad = 16;
+    UiContext& ctx;
+    juce::OwnedArray<SlotCell> cells;
+};
+
+
+//==============================================================================
 IconButton::IconButton (UiContext& c, Icon i, bool b, bool p) : juce::Button ({}), ctx (c), icon (i), bordered (b), primary (p)
 {
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
@@ -341,17 +395,41 @@ void Header::paint (juce::Graphics& g)
     }
 }
 
+juce::Rectangle<int> Header::voiceArea() const
+{
+    // "Voices N" and "Glide X" (not the CPU reading).
+    return statsArea.withTrimmedLeft (statGap).withWidth (statWidths[0] + statGap + statWidths[1]);
+}
+
+std::unique_ptr<juce::Component> Header::makeVoiceSettings()
+{
+    return std::make_unique<VoiceSettings> (ctx);
+}
+
+juce::CallOutBox* Header::openVoiceSettings()
+{
+    auto* top = getTopLevelComponent();
+    if (top == nullptr)
+        return nullptr;
+    auto& box = juce::CallOutBox::launchAsynchronously (makeVoiceSettings(), top->getLocalArea (this, voiceArea()), top);
+    box.setArrowSize (0.0f);
+    return &box;
+}
+
 void Header::mouseUp (const juce::MouseEvent& e)
 {
     if (presetArea.contains (e.getPosition()) && ctx.openPresets)
         ctx.openPresets();
+    else if (voiceArea().contains (e.getPosition()))
+        openVoiceSettings();
 }
 
 void Header::mouseMove (const juce::MouseEvent& e)
 {
     const bool overPreset = presetArea.contains (e.getPosition());
-    setMouseCursor (overPreset ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
-    setTooltip (overPreset ? "Open the preset browser" : "");
+    const bool overVoices = voiceArea().contains (e.getPosition());
+    setMouseCursor (overPreset || overVoices ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    setTooltip (overPreset ? "Open the preset browser" : (overVoices ? "Voice mode, priority and glide settings" : ""));
 }
 
 void Header::update()

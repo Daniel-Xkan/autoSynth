@@ -43,6 +43,9 @@ target_sources(AutoSynth PRIVATE
     source/params/ParameterList.cpp
     source/dsp/Wavetable.cpp
     source/dsp/UserWavetable.cpp
+    source/wavetable/FrameDsp.cpp
+    source/wavetable/WavetableDocument.cpp
+    source/wavetable/AudioSlicer.cpp
     source/engine/SynthEngine.cpp
     source/engine/Voice.cpp
     source/effects/EffectsChain.cpp
@@ -58,6 +61,7 @@ target_sources(AutoSynth PRIVATE
     source/ai/Proposal.cpp
     source/ai/AiAgent.cpp
     source/ai/AiSettings.cpp
+    source/ai/WavetableDescriber.cpp
     source/ui/Theme.cpp
     source/ui/Fonts.cpp
     source/ui/Format.cpp
@@ -75,7 +79,13 @@ target_sources(AutoSynth PRIVATE
     source/ui/PresetBrowser.cpp
     source/ui/SettingsPanel.cpp
     source/ui/KeysPanel.cpp
-    source/ui/EditorRoot.cpp)
+    source/ui/OutputScope.cpp
+    source/ui/EditorRoot.cpp
+    source/ui/draw/DrawMath.cpp
+    source/ui/draw/DrawCanvas.cpp
+    source/ui/wavetable/WavetableEditSession.cpp
+    source/ui/wavetable/WavetablePanels.cpp
+    source/ui/wavetable/WavetableEditor.cpp)
 
 # Embedded resources: Barlow (the only typeface in the UI, OFL) and the factory presets.
 file(GLOB AUTOSYNTH_FACTORY_PRESETS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/presets/*.json)
@@ -153,7 +163,8 @@ add_subdirectory(analysis)
 # The AI's ears: SoundListener backed by the analysis library (analyze_sound tool, listen-and-
 # refine loop, reference clips). Separate from the AutoSynth shared code because the analysis
 # library itself links that code; the AI core only sees the SoundListener interface.
-add_library(AutoSynthAiListen STATIC source/ai/listen/AnalysisListener.cpp)
+add_library(AutoSynthAiListen STATIC source/ai/listen/AnalysisListener.cpp
+    source/wavetable/PitchDetect.cpp)  # the wavetable editor's pitch detection (YIN from the analysis library)
 target_link_libraries(AutoSynthAiListen
     PUBLIC
         AutoSynthAnalysis

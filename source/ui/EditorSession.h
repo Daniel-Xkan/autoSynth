@@ -122,6 +122,9 @@ public:
     void refreshProvider();
     juce::String providerLabel() const;  // "Claude", "Offline mock"
     juce::String providerProblem() const { return problem; }  // why sending will fail, empty if ready
+    // The model behind the chat, for one-off requests outside the conversation (the wavetable
+    // editor's "Describe with Claude"). Thread-safe to call send() on from a worker thread.
+    ai::LlmProvider& llm() { session(); return *provider; }
     // Replaces the provider behind the session (tests and the snapshot tool use scripted ones).
     void setProviderForTesting (std::shared_ptr<ai::LlmProvider> p, const juce::String& label);
 
@@ -135,7 +138,13 @@ public:
     bool editedNotSaved() const noexcept { return edited; }
     void loadPreset (int index);
     void stepPreset (int delta);
-    int saveCurrent (const juce::String& name, juce::String& error);
+    // Saves the current patch as a user preset. A patch changed by Claude is saved as
+    // "Made with Claude" and its author always credits Claude.
+    int saveCurrent (const juce::String& name, juce::String& error, const juce::String& author = {});
+    // Author for the save dialog: the name typed last time, "<name> with Claude" or "Claude" when
+    // Claude changed the patch.
+    juce::String suggestedAuthor() const;
+    bool savingCreditsClaude() const noexcept { return edited || source == PresetSource::Claude; }
 
     void setChatDraft (const juce::String& s) { draft = s; sendChangeMessage(); }
     juce::String takeChatDraft() { auto d = draft; draft = {}; return d; }

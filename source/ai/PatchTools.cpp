@@ -275,7 +275,8 @@ PatchToolbox::PatchToolbox (std::vector<float> start, const PresetLibrary* p) : 
 PatchToolbox::SlotIds PatchToolbox::slot (int i)
 {
     const auto prefix = "mod" + std::to_string (i + 1) + "_";
-    return { paramIndex (prefix + "source"), paramIndex (prefix + "destination"), paramIndex (prefix + "amount") };
+    return { paramIndex (prefix + "source"), paramIndex (prefix + "destination"), paramIndex (prefix + "amount"),
+             paramIndex (prefix + "scale_source"), paramIndex (prefix + "curve"), paramIndex (prefix + "bipolar") };
 }
 
 std::vector<ToolDefinition> PatchToolbox::definitions (const PresetLibrary* presets)
@@ -300,23 +301,30 @@ std::vector<ToolDefinition> PatchToolbox::definitions (const PresetLibrary* pres
                    schema ({ { "values", valuesProp } }, { "values" }) });
 
     d.push_back ({ "add_modulation",
-                   "Routes a modulation source to a parameter (uses a free slot of the 16, or updates the slot that already has "
-                   "this source and destination). The amount (-1..1) is added to the destination's normalised knob position "
-                   "times the source value.",
+                   "Routes a modulation source to a parameter (uses a free slot of the " + juce::String (kNumModSlots)
+                       + ", or updates the slot that already has this source and destination). The amount (-1..1) is added to the "
+                         "destination's normalised knob position times the source value. Optional: scaled_by, curve, bipolar "
+                         "(left at their defaults when omitted on a new route; kept when updating).",
                    schema ({ { "source", prop ("string", "Source, e.g. \"LFO 1\", \"Env 2\", \"Velocity\", \"Mod Wheel\", \"Macro 1\".") },
                              { "destination", prop ("string", "Id of a modulatable parameter, e.g. \"filter1_cutoff\".") },
-                             { "amount", prop ("number", "Depth, -1..1. 0.2-0.4 is a clear but moderate effect.") } },
+                             { "amount", prop ("number", "Depth, -1..1. 0.2-0.4 is a clear but moderate effect.") },
+                             { "scaled_by", prop ("string", "Optional second source that multiplies the amount, e.g. \"Mod Wheel\" to fade "
+                                                            "the route in with the wheel. \"None\" removes it.") },
+                             { "curve", prop ("number", "Optional -1..1 bend of the source: 0 straight, positive rises late, negative rises early.") },
+                             { "bipolar", prop ("boolean", "Optional: centre a 0..1 source (envelope, velocity, macro...) to -1..1.") } },
                            { "source", "destination", "amount" }) });
 
     d.push_back ({ "remove_modulation",
                    "Clears modulation slots: by slot number, or every slot matching a destination (and optionally a source).",
-                   schema ({ { "slot", prop ("integer", "Slot number 1-16.") },
+                   schema ({ { "slot", prop ("integer", "Slot number 1-" + juce::String (kNumModSlots) + ".") },
                              { "source", prop ("string", "Only slots with this source.") },
                              { "destination", prop ("string", "Slots targeting this parameter id.") } },
                            {}) });
 
     d.push_back ({ "load_wavetable",
-                   "Selects the wavetable of an oscillator (and turns the oscillator on). Optionally sets the morph position.",
+                   "Selects the wavetable of an oscillator (and turns the oscillator on). Optionally sets the morph position. "
+                   "\"User\" plays the oscillator's own table; get_patch lists each one's name and description under "
+                   "user_wavetables.",
                    schema ({ { "oscillator", prop ("integer", "1, 2 or 3.") },
                              { "wavetable", makeObject ({ { "type", "string" }, { "enum", [] {
                                                               juce::Array<juce::var> a;
@@ -375,15 +383,52 @@ ToolOutcome PatchToolbox::getPatch (const juce::var& input) const
         const auto ids = slot (k);
         if (std::lround (values[(size_t) ids.destination]) == 0)
             continue;
-        mods.add (makeObject ({ { "slot", k + 1 },
-                                { "source", valueToJson (specs[(size_t) ids.source], values[(size_t) ids.source]) },
-                                { "destination", valueToJson (specs[(size_t) ids.destination], values[(size_t) ids.destination]) },
-                                { "amount", valueToJson (specs[(size_t) ids.amount], values[(size_t) ids.amount]) } }));
+        auto route = makeObject ({ { "slot", k + 1 },
+                                   { "source", valueToJson (specs[(size_t) ids.source], values[(size_t) ids.source]) },
+                                   { "destination", valueToJson (specs[(size_t) ids.destination], values[(size_t) ids.destination]) },
+                                   { "amount", valueToJson (specs[(size_t) ids.amount], values[(size_t) ids.amount]) } });
+        // The optional fields only when set, to keep the patch compact.
+        if (std::lround (values[(size_t) ids.scaleSource]) != 0)
+            route.getDynamicObject()->setProperty ("scaled_by", valueToJson (specs[(size_t) ids.scaleSource], values[(size_t) ids.scaleSource]));
+        if (std::abs (values[(size_t) ids.curve]) > 1.0e-6f)
+            route.getDynamicObject()->setProperty ("curve", valueToJson (specs[(size_t) ids.curve], values[(size_t) ids.curve]));
+        if (values[(size_t) ids.bipolar] > 0.5f)
+            route.getDynamicObject()->setProperty ("bipolar", true);
+        mods.add (route);
     }
 
+    auto result = makeObject ({ { "values", juce::var (vals) }, { "modulation", mods },
+                                { "note", includeDefaults ? "all values listed" : "parameters not listed are at their default" } });
+    // The resulting effect order, only when it differs from the default.
+    const auto order = effectOrder (values);
+    bool reordered = false;
+    for (size_t e = 0; e < order.size(); ++e)
+        reordered = reordered || order[e] != (int) e;
+    if (reordered && (filter.isEmpty() || juce::String ("Effect Order").containsIgnoreCase (filter) || filter.startsWithIgnoreCase ("fxorder")))
+    {
+        juce::StringArray names;
+        for (int e : order)
+            names.add (choices::effects()[(size_t) e].name);
+        result.getDynamicObject()->setProperty ("effect_order", names.joinIntoString (" > "));
+    }
+    juce::Array<juce::var> tables;
+    for (int k = 0; k < kNumOscillators; ++k)
+    {
+        const auto& t = userTables[(size_t) k];
+        if (t.frames <= 0)
+            continue;
+        if (filter.isNotEmpty() && ! ("osc" + juce::String (k + 1)).startsWithIgnoreCase (filter)
+            && ! juce::String ("Oscillator " + juce::String (k + 1)).equalsIgnoreCase (filter) && ! filter.equalsIgnoreCase ("wavetables"))
+            continue;
+        auto entry = makeObject ({ { "oscillator", k + 1 }, { "name", t.name }, { "frames", t.frames } });
+        if (t.description.isNotEmpty())
+            entry.getDynamicObject()->setProperty ("description", t.description);
+        tables.add (entry);
+    }
+    if (! tables.isEmpty())
+        result.getDynamicObject()->setProperty ("user_wavetables", tables);  // wavetable "User" plays these
     ToolOutcome o;
-    o.result = resultJson (makeObject ({ { "values", juce::var (vals) }, { "modulation", mods },
-                                         { "note", includeDefaults ? "all values listed" : "parameters not listed are at their default" } }));
+    o.result = resultJson (result);
     return o;
 }
 
@@ -465,6 +510,17 @@ ToolOutcome PatchToolbox::addModulation (const juce::var& input)
     if (! amt.ok)
         return errorOutcome ("amount: " + amt.note);
 
+    // Optional fields.
+    const auto scaleVar = input.getProperty ("scaled_by", {}), curveVar = input.getProperty ("curve", {}),
+               bipolarVar = input.getProperty ("bipolar", {});
+    ValueCheck scale, curve, bipolar;
+    if (! scaleVar.isVoid() && ! (scale = validateValue (specs[(size_t) s0.scaleSource], scaleVar)).ok)
+        return errorOutcome ("scaled_by: " + scale.note);
+    if (! curveVar.isVoid() && ! (curve = validateValue (specs[(size_t) s0.curve], curveVar)).ok)
+        return errorOutcome ("curve: " + curve.note);
+    if (! bipolarVar.isVoid() && ! (bipolar = validateValue (specs[(size_t) s0.bipolar], bipolarVar)).ok)
+        return errorOutcome ("bipolar: " + bipolar.note);
+
     int target = -1;
     for (int k = 0; k < kNumModSlots && target < 0; ++k)
     {
@@ -473,24 +529,46 @@ ToolOutcome PatchToolbox::addModulation (const juce::var& input)
             && std::lround (values[(size_t) ids.destination]) == std::lround (dst.value))
             target = k;
     }
+    bool isNew = false;
     for (int k = 0; k < kNumModSlots && target < 0; ++k)
         if (std::lround (values[(size_t) slot (k).destination]) == 0)
+        {
             target = k;
+            isNew = true;
+        }
     if (target < 0)
-        return errorOutcome ("all 16 modulation slots are in use; remove one first");
+        return errorOutcome ("all " + juce::String (kNumModSlots) + " modulation slots are in use; remove one first");
 
     const auto ids = slot (target);
     values[(size_t) ids.source] = src.value;
     values[(size_t) ids.destination] = dst.value;
     values[(size_t) ids.amount] = amt.value;
+    auto setOptional = [&] (int id, const juce::var& requested, const ValueCheck& check)
+    {
+        if (! requested.isVoid())
+            values[(size_t) id] = check.value;
+        else if (isNew)
+            values[(size_t) id] = specs[(size_t) id].defaultValue;
+    };
+    setOptional (ids.scaleSource, scaleVar, scale);
+    setOptional (ids.curve, curveVar, curve);
+    setOptional (ids.bipolar, bipolarVar, bipolar);
 
     ToolOutcome o;
     if (amt.adjusted)
         o.adjustments.add ("mod" + juce::String (target + 1) + "_amount: " + amt.note);
+    if (curve.adjusted)
+        o.adjustments.add ("mod" + juce::String (target + 1) + "_curve: " + curve.note);
     auto result = makeObject ({ { "slot", target + 1 },
                                 { "source", valueToJson (srcSpec, src.value) },
                                 { "destination", valueToJson (dstSpec, dst.value) },
                                 { "amount", valueToJson (amtSpec, amt.value) } });
+    if (std::lround (values[(size_t) ids.scaleSource]) != 0)
+        result.getDynamicObject()->setProperty ("scaled_by", valueToJson (specs[(size_t) ids.scaleSource], values[(size_t) ids.scaleSource]));
+    if (std::abs (values[(size_t) ids.curve]) > 1.0e-6f)
+        result.getDynamicObject()->setProperty ("curve", valueToJson (specs[(size_t) ids.curve], values[(size_t) ids.curve]));
+    if (values[(size_t) ids.bipolar] > 0.5f)
+        result.getDynamicObject()->setProperty ("bipolar", true);
     if (! o.adjustments.isEmpty())
         result.getDynamicObject()->setProperty ("adjusted", toVar (o.adjustments));
     o.result = resultJson (result);
@@ -509,7 +587,7 @@ ToolOutcome PatchToolbox::removeModulation (const juce::var& input)
     {
         double d = 0.0;
         if (! readNumber (slotVar, d) || d < 1 || d > kNumModSlots)
-            return errorOutcome ("slot must be 1-16");
+            return errorOutcome ("slot must be 1-" + juce::String (kNumModSlots));
         wantSlot = (int) std::lround (d) - 1;
     }
     if (! srcVar.isVoid())
@@ -543,7 +621,8 @@ ToolOutcome PatchToolbox::removeModulation (const juce::var& input)
             continue;
         values[(size_t) ids.source] = specs[(size_t) ids.source].defaultValue;
         values[(size_t) ids.destination] = specs[(size_t) ids.destination].defaultValue;
-        values[(size_t) ids.amount] = specs[(size_t) ids.amount].defaultValue;
+        for (int id : { ids.amount, ids.scaleSource, ids.curve, ids.bipolar })
+            values[(size_t) id] = specs[(size_t) id].defaultValue;
         removed.add (k + 1);
     }
     if (removed.isEmpty())
@@ -564,10 +643,33 @@ ToolOutcome PatchToolbox::loadWavetable (const juce::var& input)
     ToolOutcome o;
     juce::var applied;
     juce::String error;
-    if (! setChecked (wtIndex, input.getProperty ("wavetable", {}), applied, o.adjustments, error))
+    auto requested = input.getProperty ("wavetable", {});
+    const int oscIndex = (int) std::lround (d) - 1;
+    const auto& own = userTables[(size_t) oscIndex];
+    const auto userChoice = juce::String (choices::wavetables().back());
+    juce::String ownName;
+    if (requested.isString())
+    {
+        const auto asked = requested.toString().trim();
+        if (own.frames > 0 && asked.equalsIgnoreCase (own.name.trim()) && ! asked.equalsIgnoreCase (userChoice))
+        {
+            requested = userChoice;
+            ownName = own.name;
+        }
+        else if (asked.equalsIgnoreCase (userChoice) && own.frames > 0)
+            ownName = own.name;
+        else
+            for (int k = 0; k < kNumOscillators; ++k)
+                if (k != oscIndex && userTables[(size_t) k].frames > 0 && asked.equalsIgnoreCase (userTables[(size_t) k].name.trim()))
+                    return errorOutcome ("\"" + asked + "\" belongs to oscillator " + juce::String (k + 1)
+                                         + "; each oscillator plays only its own user table");
+    }
+    if (! setChecked (wtIndex, requested, applied, o.adjustments, error))
         return errorOutcome ("wavetable: " + error);
 
     auto result = makeObject ({ { "wavetable", applied } });
+    if (ownName.isNotEmpty())
+        result.getDynamicObject()->setProperty ("table", ownName);
     const auto pos = input.getProperty ("position", {});
     if (! pos.isVoid())
     {
@@ -604,6 +706,44 @@ ToolOutcome PatchToolbox::loadPreset (const juce::var& input)
 }
 
 //==============================================================================
+namespace
+{
+std::string withoutDigits (const std::string& text)
+{
+    std::string out;
+    for (char c : text)
+        if (c < '0' || c > '9')
+            out += c;
+    return out;
+}
+} // namespace
+
+namespace
+{
+int findParamIndexIn (const std::vector<ParamSpec>& specs, const std::string& id)
+{
+    for (size_t i = 0; i < specs.size(); ++i)
+        if (specs[i].id == id)
+            return (int) i;
+    return -1;
+}
+} // namespace
+
+std::vector<int> effectOrder (const std::vector<float>& values)
+{
+    const auto& fx = choices::effects();
+    std::vector<int> order;
+    std::vector<long> pos;
+    for (size_t e = 0; e < fx.size(); ++e)
+    {
+        order.push_back ((int) e);
+        const int i = findParamIndex ("fxorder_" + fx[e].id);
+        pos.push_back (i >= 0 && i < (int) values.size() ? std::lround (values[(size_t) i]) : (long) e + 1);
+    }
+    std::stable_sort (order.begin(), order.end(), [&] (int a, int b) { return pos[(size_t) a] < pos[(size_t) b]; });
+    return order;
+}
+
 juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
 {
     juce::String p;
@@ -626,11 +766,82 @@ juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
          "Parameter catalogue (id: range, default, description):\n";
 
     std::map<std::string, std::string> seen;  // description -> first id
+    std::map<std::string, int> seenOptions;   // id without digits -> first parameter with those options
+
+    // A repeated section (Oscillator 2 and 3, Filter 2, Envelope 3 and 4, LFO 2 to 4) whose
+    // parameters match an earlier section's apart from the number and the defaults is written as
+    // one line: which section it copies and the defaults that differ.
+    std::map<std::string, std::string> groupSignature;  // group -> signature
+    std::map<std::string, std::string> firstWithSignature;  // signature -> first group
+    {
+        std::map<std::string, std::string> sig;
+        for (const auto& s : specs)
+        {
+            auto& g = sig[s.group];
+            g += withoutDigits (s.id) + "|" + std::to_string ((int) s.type) + "|" + std::to_string (s.min) + "|" + std::to_string (s.max)
+                 + "|" + std::to_string (s.skew) + "|" + (s.modulatable ? "m" : "") + "|" + s.unit + "|" + withoutDigits (s.description)
+                 + "|" + std::to_string (s.choices.size()) + "\n";
+        }
+        for (const auto& s : specs)
+            if (groupSignature.count (s.group) == 0)
+            {
+                groupSignature[s.group] = sig[s.group];
+                firstWithSignature.emplace (sig[s.group], s.group);
+            }
+    }
+    auto prefixOf = [] (const std::string& id) { return id.substr (0, id.find ('_') + 1); };
+    auto firstOfGroup = [&specs] (const std::string& g) -> const ParamSpec*
+    {
+        for (const auto& x : specs)
+            if (x.group == g)
+                return &x;
+        return nullptr;
+    };
+
     std::string group;
     for (const auto& s : specs)
     {
         if (s.group == "Mod Matrix")
             continue;
+        if (const auto& model = firstWithSignature[groupSignature[s.group]]; model != s.group && prefixOf (s.id) != s.id)
+        {
+            if (group == s.group)
+                continue;
+            group = s.group;
+            const auto* m = firstOfGroup (model);
+            const auto from = prefixOf (m->id), to = prefixOf (s.id);
+            p << "\n## " << group << "\n" << to << "*: same parameters as " << model << " with " << to << " for " << from;
+            juce::StringArray defaults;
+            for (const auto& o : specs)
+                if (o.group == s.group)
+                {
+                    const auto mid = from + o.id.substr (to.size());
+                    const int mi = findParamIndexIn (specs, mid);
+                    if (mi < 0 || specs[(size_t) mi].defaultValue != o.defaultValue)
+                        defaults.add (juce::String (o.id) + " " + formatValue (o, o.defaultValue));
+                }
+            if (! defaults.isEmpty())
+                p << "; defaults that differ: " << defaults.joinIntoString (", ");
+            p << ".\n";
+            continue;
+        }
+        if (s.group == "Effect Order")
+        {
+            // One line for the whole group: the positions only differ by effect.
+            if (group == s.group)
+                continue;
+            group = s.group;
+            p << "\n## " << group << "\n";
+            juce::StringArray ids;
+            for (const auto& o : specs)
+                if (o.group == s.group)
+                    ids.add (juce::String (o.id) + ": def " + formatValue (o, o.defaultValue));
+            p << ids.joinIntoString (", ") << " (each " << numberText (s.min) << ".." << numberText (s.max)
+              << " int) - Place of each effect in the chain, 1 = first; effects run in ascending position, ties keep the "
+                 "default order. To move one effect, renumber the positions. Global distortion placed after another effect runs "
+                 "without oversampling; Per Voice distortion always comes first. get_patch shows the result as effect_order.\n";
+            continue;
+        }
         if (s.group != group)
         {
             group = s.group;
@@ -641,6 +852,16 @@ juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
         {
             case ParamType::Choice:
             {
+                // A list of options is written once; later menus with the same options point to it.
+                std::string optionsKey;
+                for (const auto& x : s.choices)
+                    optionsKey += x + "|";
+                if (const auto o = seenOptions.find (optionsKey); o != seenOptions.end())
+                {
+                    range = "options as " + juce::String (specs[(size_t) o->second].id);
+                    break;
+                }
+                seenOptions[optionsKey] = (int) (&s - specs.data());
                 juce::StringArray c;
                 for (const auto& x : s.choices)
                     c.add (x);
@@ -662,10 +883,13 @@ juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
                 break;
         }
         p << s.id << ": " << range << ", def " << formatValue (s, s.defaultValue) << (s.modulatable ? " ~mod" : "");
-        auto it = seen.find (s.description);
+        // Repeated sections (osc 2-3, env 2-4, ...) describe a parameter the same way apart from the
+        // section number: describe it once and point the others at it.
+        const auto key = withoutDigits (s.id) + "|" + withoutDigits (s.description);
+        auto it = seen.find (key);
         if (it == seen.end())
         {
-            seen[s.description] = s.id;
+            seen[key] = s.id;
             p << " - " << s.description;
         }
         else
@@ -678,9 +902,10 @@ juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
         if (x != "None")
             sources.add (x);
     p << "\n## Mod Matrix\n"
-      << kNumModSlots << " slots (mod1..mod" << kNumModSlots << "_source/_destination/_amount); manage them with add_modulation and "
-         "remove_modulation. Sources: " << sources.joinIntoString (", ")
-      << ". Envelopes, Velocity, Mod Wheel, Aftertouch and Macros are 0..1; LFOs, Note, Pitch Bend and Random are -1..1.\n";
+      << kNumModSlots << " slots (mod1..mod" << kNumModSlots << "_source/_destination/_amount/_scale_source/_curve/_bipolar); manage them "
+         "with add_modulation (optional scaled_by, curve, bipolar) and remove_modulation. Sources: " << sources.joinIntoString (", ")
+      << ". LFOs, Note, Pitch Bend, Random are -1..1; Stereo is +1 left/-1 right on oscillator and filter parameters (e.g. "
+         "osc1_fine for stereo detune); the rest are 0..1 (Slide = CC 74, Lift = release velocity).\n";
     return p;
 }
 

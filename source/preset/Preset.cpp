@@ -51,6 +51,10 @@ juce::var toVar (const Preset& preset)
             continue;
         auto* entry = new juce::DynamicObject();
         entry->setProperty ("name", t.name);
+        if (t.description.isNotEmpty())
+            entry->setProperty ("description", t.description);
+        if (t.betweenFrames != 0)
+            entry->setProperty ("between_frames", t.betweenFrames == 1 ? "step" : "spectral");
         entry->setProperty ("frame_size", TableView::kFrameSize);
         entry->setProperty ("num_frames", t.numFrames);
         entry->setProperty ("encoding", "float32le-base64");
@@ -149,6 +153,9 @@ LoadReport fromVar (const juce::var& root, Preset& out)
             const auto entry = tables->getProperty (key);
             WavetableData t;
             t.name = entry.getProperty ("name", "User").toString();
+            t.description = entry.getProperty ("description", "").toString();
+            const auto between = entry.getProperty ("between_frames", "crossfade").toString();
+            t.betweenFrames = between.equalsIgnoreCase ("step") ? 1 : (between.equalsIgnoreCase ("spectral") ? 2 : 0);
             t.numFrames = (int) entry.getProperty ("num_frames", 0);
             const int frameSize = (int) entry.getProperty ("frame_size", TableView::kFrameSize);
             const auto encoding = entry.getProperty ("encoding", "float32le-base64").toString();
