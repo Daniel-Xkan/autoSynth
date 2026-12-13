@@ -40,11 +40,11 @@ draw::Curve drawnCurve (int index)
     switch (index)
     {
         // Sidechain duck: down at the beat, quick recovery that eases into full level.
-        case 0: return make ({ { 0.0f, -1.0f }, { 0.4f, 1.0f }, { 1.0f, 1.0f } }, { -0.6f, 0.0f });
+        case 0: return make ({ { 0.0f, -1.0f }, { 0.4f, 1.0f }, { 1.0f, 1.0f } }, { 0.6f, 0.0f });
         // Pluck: jumps up, decays fast then slowly.
-        case 1: return make ({ { 0.0f, 1.0f }, { 1.0f, -1.0f } }, { -0.75f });
+        case 1: return make ({ { 0.0f, 1.0f }, { 1.0f, -1.0f } }, { 0.75f });
         // Exponential ramp: slow start, fast finish.
-        case 2: return make ({ { 0.0f, -1.0f }, { 1.0f, 1.0f } }, { 0.7f });
+        case 2: return make ({ { 0.0f, -1.0f }, { 1.0f, 1.0f } }, { -0.7f });
         // Four steps up.
         case 3:
             return make ({ { 0.0f, -1.0f }, { 0.2499f, -1.0f }, { 0.25f, -0.3333f }, { 0.4999f, -0.3333f }, { 0.5f, 0.3333f },
@@ -54,7 +54,7 @@ draw::Curve drawnCurve (int index)
         default:
             return make ({ { 0.0f, 1.0f }, { 0.3f, -1.0f }, { 0.5f, 0.4f }, { 0.65f, -1.0f }, { 0.76f, -0.2f }, { 0.86f, -1.0f },
                            { 0.93f, -0.6f }, { 1.0f, -1.0f } },
-                         { 0.6f, -0.6f, 0.6f, -0.6f, 0.6f, -0.6f, 0.6f });
+                         { -0.6f, 0.6f, -0.6f, 0.6f, -0.6f, 0.6f, -0.6f });
     }
 }
 
@@ -73,7 +73,7 @@ LfoShapeData shapeForOption (int option)
         {
             // Four quarter-sines, each bent to follow the sine closely.
             return { "Sine", make ({ { 0.0f, 0.0f }, { 0.25f, 1.0f }, { 0.5f, 0.0f }, { 0.75f, -1.0f }, { 1.0f, 0.0f } },
-                                   { -0.33f, 0.33f, -0.33f, 0.33f }) };
+                                   { 0.33f, -0.33f, 0.33f, -0.33f }) };
         }
         case dsp::kLfoTriangle: return defaultCustom();
         case dsp::kLfoSawUp: return { "Saw Up", make ({ { 0.0f, -1.0f }, { 1.0f, 1.0f } }, {}) };

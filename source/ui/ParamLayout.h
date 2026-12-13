@@ -39,6 +39,11 @@ struct Slot
 
     // Optional on/off square drawn next to the label (e.g. Sub level -> sub_enable).
     int enableParam = -1;
+
+    // Optional: shown only while the choice `showWhen` equals `showWhenValue` (e.g. the multiband
+    // compressor's band settings only in Multiband mode).
+    int showWhen = -1;
+    int showWhenValue = 0;
 };
 
 struct Section
@@ -49,6 +54,9 @@ struct Section
     int menuParam = -1;       // the underlined menu in the section header (wavetable, filter type, LFO shape)
     int orderParam = -1;      // effects: the fxorder_* position in the chain
     std::vector<Slot> slots;
+    // Oscillators: slots [modFirst, end) are the FM / RM / sync row, shown instead of the unison
+    // row (the five slots before it) when the panel's "Mod" tab is picked. -1 = none.
+    int modFirst = -1;
 };
 
 struct MainLayout

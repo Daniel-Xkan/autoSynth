@@ -365,6 +365,9 @@ std::vector<ParamSpec> buildBaseList()
     {
         const std::string g = "Compressor";
         L.push_back (makeBool ("comp_enable", "Compressor On", g, false, "Turns the compressor on or off."));
+        L.push_back (makeChoice ("comp_mode", "Compressor Mode", g, { "Single", "Multiband" }, 0,
+                                 "Single: one downward compressor. Multiband: low/mid/high bands, each pushed down above its threshold "
+                                 "and pulled up below its up threshold (OTT-style). Attack, Release, Ratio, Makeup, Mix apply to both."));
         L.push_back (makeFloat ("comp_threshold", "Compressor Threshold", g, -60.0f, 0.0f, -18.0f, "dB",
                                 "Single mode: level above which the compressor reduces gain."));
         L.push_back (makeSkewed ("comp_ratio", "Compressor Ratio", g, 1.0f, 20.0f, 4.0f, 4.0f, ":1",
@@ -375,9 +378,6 @@ std::vector<ParamSpec> buildBaseList()
                                  "How quickly the compressor lets go after the signal gets quieter."));
         L.push_back (makeFloat ("comp_makeup", "Compressor Makeup", g, 0.0f, 24.0f, 0.0f, "dB", "Gain added after compression."));
         L.push_back (makeFloat ("comp_mix", "Compressor Mix", g, 0.0f, 1.0f, 1.0f, "", "Dry/wet balance (below 1 = parallel compression)."));
-        L.push_back (makeChoice ("comp_mode", "Compressor Mode", g, { "Single", "Multiband" }, 0,
-                                 "Single: one downward compressor. Multiband: low/mid/high bands, each pushed down above its threshold "
-                                 "and pulled up below its up threshold (OTT-style). Attack, Release, Ratio, Makeup, Mix apply to both."));
         L.push_back (makeFloat ("comp_input_gain", "Compressor Input", g, -24.0f, 24.0f, 0.0f, "dB", "Gain into the compressor (both modes)."));
         L.push_back (makeSkewed ("comp_low_freq", "Compressor Low Crossover", g, 40.0f, 1000.0f, 120.0f, 200.0f, "Hz",
                                  "Multiband: crossover between the low and mid bands."));

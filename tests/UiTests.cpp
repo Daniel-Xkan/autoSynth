@@ -134,7 +134,7 @@ TEST_CASE ("every parameter has a control on the main page, header, mod matrix o
     CHECK (layout.envelopes.size() == (size_t) kNumEnvelopes);
     CHECK (layout.lfos.size() == (size_t) kNumLfos);
     CHECK (layout.effects.size() == (size_t) kNumEffects);  // in choices::effects() order; the strip shows chain order
-    CHECK (layout.oscillators[0].slots.size() == 10);  // Position, Warp, Level, Pan, Semi; Unison, Detune, Spread, Stack, Frames
+    CHECK (layout.oscillators[0].slots.size() == 15);  // Position, Warp, Level, Pan, Semi; Unison, Detune, Spread, Stack, Frames; FM from, FM, RM from, RM, Sync to
     CHECK (layout.oscillators[0].slots[0].label == "Position");
     CHECK (layout.subNoise.slots.size() == 3);
     CHECK (layout.filters[0].slots.size() == 6);  // Cutoff, Reso, Blend (Spread for Notch Spread), Drive, Key, Mix
@@ -181,7 +181,7 @@ TEST_CASE ("missing template ids are skipped, not invented", "[ui][layout]")
         if (s.id != "osc1_warp_amount" && s.id != "reverb_width")
             specs.push_back (s);
     const auto layout = buildMainLayout (specs);
-    CHECK (layout.oscillators[0].slots.size() == 9);
+    CHECK (layout.oscillators[0].slots.size() == 14);
     for (const auto& s : layout.oscillators[0].slots)
         CHECK (s.label != "Warp");
     CHECK (covered (layout, specs).size() == specs.size());

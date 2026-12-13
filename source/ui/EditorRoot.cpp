@@ -17,6 +17,7 @@ EditorRoot::EditorRoot (AutoSynthProcessor& proc, EditorSession& session) : ctx 
     ctx.openPresets = [this] { show (Overlay::Presets); };
     ctx.openSettings = [this] { show (Overlay::Settings); };
     ctx.openWavetableEditor = [this] (int o) { openWavetableEditor (o); };
+    ctx.openLfoEditor = [this] (int l) { openLfoEditor (l); };
     ctx.closeOverlay = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<EditorRoot> (this)] { if (safe) safe->show (Overlay::None); }); };
     ctx.onThemeChanged = [this] { applyTheme(); };
     ctx.toggleKeys = [this] { setKeysShown (! keysShown()); };
@@ -62,6 +63,12 @@ void EditorRoot::openWavetableEditor (int oscillator)
     show (Overlay::Wavetable);
 }
 
+void EditorRoot::openLfoEditor (int lfo)
+{
+    lfoShapeIndex = juce::jlimit (0, kNumLfos - 1, lfo);
+    show (Overlay::LfoShape);
+}
+
 void EditorRoot::show (Overlay o)
 {
     overlayComp.reset();
@@ -79,6 +86,7 @@ void EditorRoot::show (Overlay o)
         }
         case Overlay::Settings:  overlayComp = std::make_unique<SettingsPanel> (ctx); break;
         case Overlay::Wavetable: overlayComp = std::make_unique<WavetableEditor> (ctx, wavetableOsc); break;
+        case Overlay::LfoShape:  overlayComp = std::make_unique<LfoEditor> (ctx, lfoShapeIndex); break;
         case Overlay::None:      break;
     }
     if (overlayComp != nullptr)
@@ -130,7 +138,8 @@ void EditorRoot::resized()
         case Overlay::ModMatrix:
         case Overlay::More:     overlayComp->setBounds (r); break;
         case Overlay::Presets:
-        case Overlay::Wavetable: overlayComp->setBounds (getLocalBounds().withHeight (designHeight)); break;
+        case Overlay::Wavetable:
+        case Overlay::LfoShape: overlayComp->setBounds (getLocalBounds().withHeight (designHeight)); break;
         case Overlay::Settings: overlayComp->setBounds (chatArea); break;
         case Overlay::None:     break;
     }
@@ -190,6 +199,8 @@ void EditorRoot::refresh (bool force)
         more->update();
     else if (auto* w = dynamic_cast<WavetableEditor*> (overlayComp.get()))
         w->update();
+    else if (auto* l = dynamic_cast<LfoEditor*> (overlayComp.get()))
+        l->update();
     else if (auto* s = dynamic_cast<SettingsPanel*> (overlayComp.get()))
         s->update();
 }

@@ -60,6 +60,7 @@ public:
     std::function<void()> openModMatrix, openPresets, openMore, openSettings, closeOverlay;
     std::function<void()> onThemeChanged;
     std::function<void()> toggleKeys;
+    std::function<void (int lfo)> openLfoEditor;  // the drawable LFO shape editor, full window (0-based LFO)
     std::function<void (int oscillator)> openWavetableEditor;  // full window over the synth (0-based oscillator)  // shows or hides the on-screen keyboard
     std::function<void (const juce::String& text, bool sendNow)> askClaude;  // fills (or sends) the chat input
 

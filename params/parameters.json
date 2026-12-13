@@ -4103,6 +4103,27 @@
       "description": "Turns the compressor on or off."
     },
     {
+      "id": "comp_mode",
+      "name": "Compressor Mode",
+      "group": "Compressor",
+      "type": "choice",
+      "min": 0.0,
+      "max": 1.0,
+      "step": 1.0,
+      "default": 0.0,
+      "unit": "option",
+      "curve": {
+        "type": "linear",
+        "skew": 1.0
+      },
+      "choices": [
+        "Single",
+        "Multiband"
+      ],
+      "modulatable": false,
+      "description": "Single: one downward compressor. Multiband: low/mid/high bands, each pushed down above its threshold and pulled up below its up threshold (OTT-style). Attack, Release, Ratio, Makeup, Mix apply to both."
+    },
+    {
       "id": "comp_threshold",
       "name": "Compressor Threshold",
       "group": "Compressor",
@@ -4206,27 +4227,6 @@
       },
       "modulatable": true,
       "description": "Dry/wet balance (below 1 = parallel compression)."
-    },
-    {
-      "id": "comp_mode",
-      "name": "Compressor Mode",
-      "group": "Compressor",
-      "type": "choice",
-      "min": 0.0,
-      "max": 1.0,
-      "step": 1.0,
-      "default": 0.0,
-      "unit": "option",
-      "curve": {
-        "type": "linear",
-        "skew": 1.0
-      },
-      "choices": [
-        "Single",
-        "Multiband"
-      ],
-      "modulatable": false,
-      "description": "Single: one downward compressor. Multiband: low/mid/high bands, each pushed down above its threshold and pulled up below its up threshold (OTT-style). Attack, Release, Ratio, Makeup, Mix apply to both."
     },
     {
       "id": "comp_input_gain",

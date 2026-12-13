@@ -464,6 +464,71 @@ int main (int argc, char** argv)
             root.show (ui::EditorRoot::Overlay::None);
         }
 
+        // Batch 3: OSC 1 and 2 on their Mod rows (osc 2 FM from osc 1 and hard-synced to it, osc 1
+        // ring-modulated by the sub), LFO 1 playing a drawn Custom shape, the multiband compressor;
+        // then the reverb's modulation and shelves with LFO 2 on Lorenz; the LFO shape editor; the
+        // voice settings with a tuning.
+        proc.applyPreset ({ "Init", preset::defaultValues() });
+        set ("osc2_enable", 1.0f);
+        setChoice ("osc2_wavetable", "Basic Shapes");
+        set ("osc2_position", 0.66f);
+        set ("osc2_semitone", 7.0f);
+        setChoice ("osc2_fm_source", "Osc 1");
+        set ("osc2_fm_amount", 0.45f);
+        setChoice ("osc2_sync_source", "Osc 1");
+        set ("sub_enable", 1.0f);
+        setChoice ("osc1_rm_source", "Sub");
+        set ("osc1_rm_amount", 0.3f);
+        proc.setLfoShape (0, { "Bounce, slower", lfo::drawnCurve (4) });
+        setChoice ("lfo1_shape", "Custom");
+        set ("comp_enable", 1.0f);
+        setChoice ("comp_mode", "Multiband");
+        set ("comp_low_gain", 2.0f);
+        set ("comp_high_up_threshold", -36.0f);
+        root.main().showOscModRow (0, true);
+        root.main().showOscModRow (1, true);
+        root.main().selectSource (4);
+        root.main().selectEffect (1);  // Compressor
+        snap ("main-batch3");
+
+        set ("reverb_enable", 1.0f);
+        set ("reverb_mod_depth", 0.6f);
+        set ("reverb_mod_rate", 0.8f);
+        set ("reverb_low_shelf_gain", -9.0f);
+        set ("reverb_high_shelf_gain", -4.0f);
+        setChoice ("lfo2_shape", "Lorenz");
+        root.main().selectSource (5);
+        root.main().selectEffect (8);  // Reverb
+        snap ("main-reverb-lorenz");
+        root.main().showOscModRow (0, false);
+        root.main().showOscModRow (1, false);
+
+        root.openLfoEditor (0);
+        if (auto* le = root.lfoEditor())
+        {
+            juce::ignoreUnused (le);
+            snap ("lfo-editor");
+            le->done();
+        }
+        pump ([] { return false; }, 100);
+        root.show (ui::EditorRoot::Overlay::None);
+
+        proc.setTuning ({ tuning::builtIns()[0].name, tuning::builtIns()[0].scl, {}, {} });
+        snap ("main");
+        {
+            auto& header = root.headerBar();
+            auto content = header.makeVoiceSettings();
+            const auto anchorArea = ed->getLocalArea (&header, header.voiceSettingsAnchor());
+            content->setTopLeftPosition (juce::jmin (anchorArea.getCentreX() - content->getWidth() / 2, ed->getWidth() - content->getWidth() - 8),
+                                         anchorArea.getBottom() + 2);
+            ed->addAndMakeVisible (*content);
+            pump ([] { return false; }, 150);
+            ok = write (*ed, outDir.getChildFile (prefix + "voice-settings-tuning.png"), scale) && ok;
+            ed->removeChildComponent (content.get());
+        }
+        proc.setTuning ({});
+        proc.setLfoShape (0, {});
+
         root.main().selectSource (0);
         root.main().selectEffect (8);
         proc.applyPreset ({ "Init", preset::defaultValues() });
