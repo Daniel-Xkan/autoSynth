@@ -10,6 +10,8 @@
 // next block.
 
 #include "ai/AiTypes.h"
+#include "dsp/LfoShapes.h"
+#include "dsp/Tuning.h"
 #include "dsp/UserWavetable.h"
 #include "params/ParamSpec.h"
 
@@ -59,6 +61,9 @@ public:
     // Imported user wavetables per oscillator (invalid = none). The AI does not change them,
     // but listening must hear them. Message thread.
     virtual std::array<WavetableData, kNumOscillators> getUserWavetables() const { return {}; }
+    // The tuning and the drawn LFO shapes (not parameters either; the AI reads their names).
+    virtual TuningData getTuning() const { return {}; }
+    virtual std::array<LfoShapeData, kNumLfos> getLfoShapes() const { return {}; }
 };
 
 // Applies changes through the processor's parameters (host-notifying, smoothing-friendly).
@@ -69,6 +74,8 @@ public:
     std::vector<float> getValues() const override;
     void setValues (const std::vector<ParamChange>& changes, bool useNew) override;
     std::array<WavetableData, kNumOscillators> getUserWavetables() const override;
+    TuningData getTuning() const override;
+    std::array<LfoShapeData, kNumLfos> getLfoShapes() const override;
 
 private:
     AutoSynthProcessor& proc;

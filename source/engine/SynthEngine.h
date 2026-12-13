@@ -1,6 +1,8 @@
 #pragma once
 
 #include "dsp/Oversampling.h"
+#include "dsp/Tuning.h"
+#include "ui/draw/DrawMath.h"
 #include "dsp/UserWavetable.h"
 #include "effects/EffectsChain.h"
 #include "engine/Voice.h"
@@ -45,6 +47,17 @@ public:
     const UserWavetable* getUserWavetable (int oscillator) const noexcept;
     // Name and description of the current table (message thread; no rebuild, no swap).
     void setUserWavetableInfo (int oscillator, const juce::String& name, const juce::String& description);
+
+    // Microtuning (message thread): the pitch (MIDI note units, NaN = unmapped) of every key.
+    // Written as relaxed atomics; a note started while a new table is written may mix old and new
+    // values for that key, never anything unsafe. Notes already playing keep their pitch.
+    void setTuningTable (const tuning::PitchTable& table) noexcept;
+    float pitchOf (int note) const noexcept { return notePitch[(size_t) (note & 127)].load (std::memory_order_relaxed); }
+
+    // Custom LFO shapes (message thread): renders the curve into the LFO's table, which the audio
+    // thread reads as relaxed atomics (a shape redrawn while it plays may mix old and new values
+    // for one control block).
+    void setLfoShape (int lfoIndex, const draw::Curve& curve);
 
     // Renders into the buffer (overwrites it). MIDI events are applied sample-accurately.
     void process (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi) noexcept;
@@ -125,6 +138,9 @@ private:
     float lastPitch = -1.0f;
     uint64_t voiceCounter = 0;
     uint32_t seedCounter = 12345u;
+
+    std::array<std::atomic<float>, tuning::kNumNotes> notePitch {};
+    std::array<dsp::LfoTable, kNumLfos> customLfo {};
 
     float lastMasterGain = 0.0f;
     EffectsChain effects;

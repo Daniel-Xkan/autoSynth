@@ -295,8 +295,14 @@ TEST_CASE ("tool definitions and system prompt come from the parameter list", "[
     // Every parameter is listed, or its section is (a repeated section is one "osc2_*: same parameters as ..." line).
     for (const auto& s : parameterList())
         if (s.group != "Mod Matrix")
-            CHECK ((prompt.contains (juce::String (s.id) + ": ")
+        {
+            // Band copies (comp_low_gain, comp_mid_gain, ...) are one "comp_{low,mid,high}_gain: " line.
+            auto banded = juce::String (s.id);
+            for (const char* band : { "_low_", "_mid_", "_high_" })
+                banded = banded.replace (band, "_{low,mid,high}_");
+            CHECK ((prompt.contains (juce::String (s.id) + ": ") || prompt.contains (banded + ": ")
                     || prompt.contains (juce::String (s.id).upToFirstOccurrenceOf ("_", true, false) + "*: same parameters as ")));
+        }
     CHECK (prompt.contains ("osc2_*: same parameters as Oscillator 1 with osc2_ for osc1_; defaults that differ: osc2_enable off"));
     CHECK (prompt.contains ("filter1_cutoff: 20..20000 Hz (mid 1000), def 8000 Hz ~mod"));
     CHECK (prompt.contains ("Low-pass 24"));

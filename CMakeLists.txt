@@ -43,6 +43,8 @@ target_sources(AutoSynth PRIVATE
     source/params/ParameterList.cpp
     source/dsp/Wavetable.cpp
     source/dsp/UserWavetable.cpp
+    source/dsp/Tuning.cpp
+    source/dsp/LfoShapes.cpp
     source/wavetable/FrameDsp.cpp
     source/wavetable/WavetableDocument.cpp
     source/wavetable/AudioSlicer.cpp

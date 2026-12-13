@@ -133,8 +133,8 @@ std::vector<ParamSpec> buildBaseList()
                             "route an envelope here for pitch drops (kicks, zaps) or an LFO for vibrato."));
     L.push_back (makeChoice ("oversampling", "Oversampling", master, { "1x", "2x", "4x" }, 1,
                              "Internal oversampling of the oscillators, filters and distortion while playing live. Higher factors "
-                             "reduce aliasing (inharmonic, metallic noise on bright, high or heavily distorted sounds) at the cost "
-                             "of CPU (2x roughly doubles the voice cost, 4x quadruples it). Offline rendering (bounce/export) always uses 4x."));
+                             "reduce aliasing (metallic noise on bright or distorted sounds) and cost more CPU (2x about doubles "
+                             "the voice cost). Offline rendering (bounce/export) always uses 4x."));
 
     // ---- Macros ---------------------------------------------------------------
     for (int i = 1; i <= kNumMacros; ++i)
@@ -200,6 +200,18 @@ std::vector<ParamSpec> buildBaseList()
                                 "How much the start phase is randomised per note and per unison voice. 1 = fully random (analog-like)."));
         L.push_back (makeChoice (o + "destination", on + "Destination", g, choices::oscDestinations(), 0,
                                  "Where the oscillator is sent: Filter 1, Filter 2, Both Filters, or Direct Out (bypassing the filters)."));
+        L.push_back (makeChoice (o + "fm_source", on + "FM Source", g, choices::oscModSources(), 0,
+                                 "Source that frequency-modulates this oscillator (phase modulation). It must be on; its level does not "
+                                 "matter (0 = hear only this one). Itself = no effect."));
+        L.push_back (makeFloat (o + "fm_amount", on + "FM Amount", g, 0.0f, 1.0f, 0.0f, "",
+                                "FM depth (1 = index about 12, clangorous). Whole-number pitch ratios sound harmonic, others bell-like."));
+        L.push_back (makeChoice (o + "rm_source", on + "RM Source", g, choices::oscModSources(), 0,
+                                 "Source that ring-modulates this oscillator (multiplied: metallic sum and difference tones); as FM Source."));
+        L.push_back (makeFloat (o + "rm_amount", on + "RM Amount", g, 0.0f, 1.0f, 0.0f, "",
+                                "Ring modulation mix (0 = dry, 1 = fully multiplied)."));
+        L.push_back (makeChoice (o + "sync_source", on + "Sync Source", g, choices::syncSources(), 0,
+                                 "Hard sync: restarts this oscillator's cycle with the chosen (enabled) one's: it plays that pitch and "
+                                 "its own tuning sets the timbre."));
     }
 
     // ---- Sub oscillator and noise ---------------------------------------------
@@ -300,8 +312,10 @@ std::vector<ParamSpec> buildBaseList()
         const std::string l = "lfo" + std::to_string (i) + "_";
         const std::string ln = "LFO " + std::to_string (i) + " ";
         L.push_back (makeChoice (l + "shape", ln + "Shape", g, choices::lfoShapes(), 0,
-                                 "Waveform of the low-frequency oscillator. Sample & Hold jumps to random values; Smooth Random glides between them. "
-                                 "LFO output is bipolar (-1..1). Use it via the mod matrix (\"LFO " + std::to_string (i) + "\")."));
+                                 "Waveform of the LFO (-1..1; mod matrix source \"LFO "
+                                     + std::to_string (i) + "\"). Sample & Hold jumps between random values, Smooth Random glides; "
+                                     "Perlin is wandering smooth noise; Lorenz is chaotic (never repeats). Duck to Bounce are drawn shapes; "
+                                     "Custom plays the shape drawn in the LFO's editor."));
         L.push_back (makeSkewed (l + "rate", ln + "Rate", g, 0.01f, 50.0f, 2.0f, 2.0f, "Hz",
                                  "Speed of the LFO in cycles per second (used when Tempo Sync is off)."));
         L.push_back (makeBool (l + "sync", ln + "Tempo Sync", g, false,
@@ -352,15 +366,39 @@ std::vector<ParamSpec> buildBaseList()
         const std::string g = "Compressor";
         L.push_back (makeBool ("comp_enable", "Compressor On", g, false, "Turns the compressor on or off."));
         L.push_back (makeFloat ("comp_threshold", "Compressor Threshold", g, -60.0f, 0.0f, -18.0f, "dB",
-                                "Level above which the compressor reduces gain."));
+                                "Single mode: level above which the compressor reduces gain."));
         L.push_back (makeSkewed ("comp_ratio", "Compressor Ratio", g, 1.0f, 20.0f, 4.0f, 4.0f, ":1",
-                                 "How strongly levels above the threshold are reduced (4 = 4:1)."));
+                                 "How strongly levels above the threshold are reduced (4 = 4:1), in both modes."));
         L.push_back (makeSkewed ("comp_attack", "Compressor Attack", g, 0.1f, 100.0f, 10.0f, 10.0f, "ms",
                                  "How quickly the compressor reacts to loud signals."));
         L.push_back (makeSkewed ("comp_release", "Compressor Release", g, 10.0f, 1000.0f, 150.0f, 150.0f, "ms",
                                  "How quickly the compressor lets go after the signal gets quieter."));
         L.push_back (makeFloat ("comp_makeup", "Compressor Makeup", g, 0.0f, 24.0f, 0.0f, "dB", "Gain added after compression."));
         L.push_back (makeFloat ("comp_mix", "Compressor Mix", g, 0.0f, 1.0f, 1.0f, "", "Dry/wet balance (below 1 = parallel compression)."));
+        L.push_back (makeChoice ("comp_mode", "Compressor Mode", g, { "Single", "Multiband" }, 0,
+                                 "Single: one downward compressor. Multiband: low/mid/high bands, each pushed down above its threshold "
+                                 "and pulled up below its up threshold (OTT-style). Attack, Release, Ratio, Makeup, Mix apply to both."));
+        L.push_back (makeFloat ("comp_input_gain", "Compressor Input", g, -24.0f, 24.0f, 0.0f, "dB", "Gain into the compressor (both modes)."));
+        L.push_back (makeSkewed ("comp_low_freq", "Compressor Low Crossover", g, 40.0f, 1000.0f, 120.0f, 200.0f, "Hz",
+                                 "Multiband: crossover between the low and mid bands."));
+        L.push_back (makeSkewed ("comp_high_freq", "Compressor High Crossover", g, 1000.0f, 12000.0f, 2500.0f, 3000.0f, "Hz",
+                                 "Multiband: crossover between the mid and high bands."));
+        for (const char* band : { "low", "mid", "high" })
+        {
+            const std::string b = band, bn = b == "low" ? "Low" : (b == "mid" ? "Mid" : "High");
+            L.push_back (makeFloat ("comp_" + b + "_threshold", "Compressor " + bn + " Threshold", g, -60.0f, 0.0f, -20.0f, "dB",
+                                    "Multiband: level above which the " + b + " band is turned down."));
+            L.push_back (makeFloat ("comp_" + b + "_up_threshold", "Compressor " + bn + " Up Threshold", g, -80.0f, 0.0f, -40.0f, "dB",
+                                    "Multiband: level below which the " + b + " band is turned up (max 18 dB)."));
+            L.push_back (makeFloat ("comp_" + b + "_gain", "Compressor " + bn + " Gain", g, -24.0f, 24.0f, 0.0f, "dB",
+                                    "Multiband: output gain of the " + b + " band."));
+        }
+        L.push_back (makeSkewed ("comp_up_ratio", "Compressor Up Ratio", g, 1.0f, 20.0f, 3.0f, 4.0f, ":1",
+                                 "Multiband: ratio of the upward compression below the up thresholds."));
+        L.push_back (makeFloat ("comp_downward", "Compressor Downward", g, 0.0f, 1.0f, 1.0f, "",
+                                "Multiband: amount of downward compression (1 = full ratio)."));
+        L.push_back (makeFloat ("comp_upward", "Compressor Upward", g, 0.0f, 1.0f, 1.0f, "",
+                                "Multiband: amount of upward compression (1 = full up ratio)."));
     }
     {
         const std::string g = "Chorus";
@@ -464,6 +502,18 @@ std::vector<ParamSpec> buildBaseList()
         L.push_back (makeSkewed ("reverb_damping", "Reverb Damping", g, 500.0f, 20000.0f, 6000.0f, 4000.0f, "Hz", "High frequencies above this decay faster (lower = darker reverb)."));
         L.push_back (makeFloat ("reverb_predelay", "Reverb Pre-Delay", g, 0.0f, 200.0f, 10.0f, "ms", "Gap before the reverb starts."));
         L.push_back (makeFloat ("reverb_width", "Reverb Width", g, 0.0f, 1.0f, 1.0f, "", "Stereo width of the reverb tail."));
+        L.push_back (makeSkewed ("reverb_mod_rate", "Reverb Mod Rate", g, 0.05f, 5.0f, 0.5f, 0.7f, "Hz",
+                                 "Speed of the reverb's delay-line wobble."));
+        L.push_back (makeFloat ("reverb_mod_depth", "Reverb Mod Depth", g, 0.0f, 1.0f, 0.0f, "",
+                                "Wobbles the reverb's delay lines (up to 1.5 ms): a lusher, less metallic tail. 0 = static."));
+        L.push_back (makeSkewed ("reverb_low_shelf_freq", "Reverb Low Shelf Freq", g, 20.0f, 2000.0f, 200.0f, 250.0f, "Hz",
+                                 "Corner of the low shelf on the reverb tail."));
+        L.push_back (makeFloat ("reverb_low_shelf_gain", "Reverb Low Shelf Gain", g, -24.0f, 12.0f, 0.0f, "dB",
+                                "Boost or cut of the lows in the reverb tail."));
+        L.push_back (makeSkewed ("reverb_high_shelf_freq", "Reverb High Shelf Freq", g, 1000.0f, 20000.0f, 6000.0f, 5000.0f, "Hz",
+                                 "Corner of the high shelf on the reverb tail."));
+        L.push_back (makeFloat ("reverb_high_shelf_gain", "Reverb High Shelf Gain", g, -24.0f, 12.0f, 0.0f, "dB",
+                                "Boost or cut of the highs in the reverb tail."));
         L.push_back (makeFloat ("reverb_mix", "Reverb Mix", g, 0.0f, 1.0f, 0.25f, "", "Dry/wet balance of the reverb."));
     }
     {
@@ -547,7 +597,18 @@ const std::vector<EffectInfo>& effects()
 }
 const std::vector<std::string>& lfoShapes()
 {
-    static const std::vector<std::string> c { "Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Sample & Hold", "Smooth Random" };
+    static const std::vector<std::string> c { "Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Sample & Hold", "Smooth Random",
+                                              "Perlin", "Lorenz", "Duck", "Pluck", "Ramp Exp", "Steps 4", "Bounce", "Custom" };
+    return c;
+}
+const std::vector<std::string>& oscModSources()
+{
+    static const std::vector<std::string> c { "Off", "Osc 1", "Osc 2", "Osc 3", "Sub", "Noise" };
+    return c;
+}
+const std::vector<std::string>& syncSources()
+{
+    static const std::vector<std::string> c { "Off", "Osc 1", "Osc 2", "Osc 3" };
     return c;
 }
 const std::vector<std::string>& syncDivisions()

@@ -15,7 +15,7 @@ struct ParamIndices
     {
         int enable, level, pan, wavetable, position, warpMode, warpAmount, octave, semitone, fine,
             unisonVoices, unisonDetune, unisonSpread, unisonBlend, unisonStack, unisonDetunePower, unisonFrameSpread,
-            phase, phaseRandom, destination;
+            phase, phaseRandom, destination, fmSource, fmAmount, rmSource, rmAmount, syncSource;
     };
     struct Filter
     {
@@ -48,12 +48,15 @@ struct ParamIndices
 
     int distEnable, distType, distDrive, distTone, distMix, distMode, distFilterMode, distFilterType, distFilterCutoff, distFilterResonance;
     int compEnable, compThreshold, compRatio, compAttack, compRelease, compMakeup, compMix;
+    int compMode, compInputGain, compLowFreq, compHighFreq, compUpRatio, compDownward, compUpward;
+    std::array<int, 3> compBandThreshold {}, compBandUpThreshold {}, compBandGain {};  // low, mid, high
     int chorusEnable, chorusRate, chorusDepth, chorusDelay, chorusFeedback, chorusMix;
     int phaserEnable, phaserRate, phaserDepth, phaserCentre, phaserFeedback, phaserMix;
     int eqEnable, eqLowMode, eqLowFreq, eqLowGain, eqLowResonance, eqMidMode, eqMidFreq, eqMidGain, eqMidQ, eqHighMode, eqHighFreq,
         eqHighGain, eqHighResonance, eqMix;
     int delayEnable, delayTime, delaySync, delayDivision, delayFeedback, delayPingPong, delayHighCut, delayLowCut, delayMix;
     int reverbEnable, reverbSize, reverbDecay, reverbDamping, reverbPreDelay, reverbWidth, reverbMix;
+    int reverbModRate, reverbModDepth, reverbLowShelfFreq, reverbLowShelfGain, reverbHighShelfFreq, reverbHighShelfGain;
     int flangerEnable, flangerRate, flangerSync, flangerDivision, flangerDepth, flangerDelay, flangerFeedback, flangerStereoPhase, flangerMix;
     int filterFxEnable, filterFxType, filterFxCutoff, filterFxResonance, filterFxDrive, filterFxBlend, filterFxSpread, filterFxFormant, filterFxMix;
     std::array<int, kNumEffects> fxOrder {};  // fxorder_<id>, in choices::effects() order
@@ -109,6 +112,11 @@ private:
             x.phase = I (o + "phase");
             x.phaseRandom = I (o + "phase_random");
             x.destination = I (o + "destination");
+            x.fmSource = I (o + "fm_source");
+            x.fmAmount = I (o + "fm_amount");
+            x.rmSource = I (o + "rm_source");
+            x.rmAmount = I (o + "rm_amount");
+            x.syncSource = I (o + "sync_source");
         }
 
         subEnable = I ("sub_enable");
@@ -181,6 +189,15 @@ private:
         distFilterCutoff = I ("dist_filter_cutoff"); distFilterResonance = I ("dist_filter_resonance");
         compEnable = I ("comp_enable"); compThreshold = I ("comp_threshold"); compRatio = I ("comp_ratio");
         compAttack = I ("comp_attack"); compRelease = I ("comp_release"); compMakeup = I ("comp_makeup"); compMix = I ("comp_mix");
+        compMode = I ("comp_mode"); compInputGain = I ("comp_input_gain"); compLowFreq = I ("comp_low_freq");
+        compHighFreq = I ("comp_high_freq"); compUpRatio = I ("comp_up_ratio"); compDownward = I ("comp_downward"); compUpward = I ("comp_upward");
+        for (int b = 0; b < 3; ++b)
+        {
+            const std::string band = b == 0 ? "comp_low_" : (b == 1 ? "comp_mid_" : "comp_high_");
+            compBandThreshold[(size_t) b] = I (band + "threshold");
+            compBandUpThreshold[(size_t) b] = I (band + "up_threshold");
+            compBandGain[(size_t) b] = I (band + "gain");
+        }
         chorusEnable = I ("chorus_enable"); chorusRate = I ("chorus_rate"); chorusDepth = I ("chorus_depth");
         chorusDelay = I ("chorus_delay"); chorusFeedback = I ("chorus_feedback"); chorusMix = I ("chorus_mix");
         phaserEnable = I ("phaser_enable"); phaserRate = I ("phaser_rate"); phaserDepth = I ("phaser_depth");
@@ -195,6 +212,9 @@ private:
         reverbEnable = I ("reverb_enable"); reverbSize = I ("reverb_size"); reverbDecay = I ("reverb_decay");
         reverbDamping = I ("reverb_damping"); reverbPreDelay = I ("reverb_predelay"); reverbWidth = I ("reverb_width");
         reverbMix = I ("reverb_mix");
+        reverbModRate = I ("reverb_mod_rate"); reverbModDepth = I ("reverb_mod_depth");
+        reverbLowShelfFreq = I ("reverb_low_shelf_freq"); reverbLowShelfGain = I ("reverb_low_shelf_gain");
+        reverbHighShelfFreq = I ("reverb_high_shelf_freq"); reverbHighShelfGain = I ("reverb_high_shelf_gain");
         flangerEnable = I ("flanger_enable"); flangerRate = I ("flanger_rate"); flangerSync = I ("flanger_sync");
         flangerDivision = I ("flanger_division"); flangerDepth = I ("flanger_depth"); flangerDelay = I ("flanger_delay");
         flangerFeedback = I ("flanger_feedback"); flangerStereoPhase = I ("flanger_stereo_phase"); flangerMix = I ("flanger_mix");

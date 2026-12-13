@@ -65,6 +65,30 @@ juce::var toVar (const Preset& preset)
         root->setProperty ("user_wavetables", juce::var (tables));
     else
         delete tables;
+
+    if (! preset.tuning.isStandard())
+    {
+        auto* t = new juce::DynamicObject();
+        t->setProperty ("name", preset.tuning.name);
+        if (preset.tuning.tun.isNotEmpty())
+            t->setProperty ("tun", preset.tuning.tun);
+        else
+        {
+            t->setProperty ("scl", preset.tuning.scl);
+            if (preset.tuning.kbm.isNotEmpty())
+                t->setProperty ("kbm", preset.tuning.kbm);
+        }
+        root->setProperty ("tuning", juce::var (t));
+    }
+
+    auto* shapes = new juce::DynamicObject();
+    for (int k = 0; k < kNumLfos; ++k)
+        if (preset.lfoShapes[(size_t) k].isValid())
+            shapes->setProperty ("lfo" + juce::String (k + 1), lfo::toVar (preset.lfoShapes[(size_t) k]));
+    if (! shapes->getProperties().isEmpty())
+        root->setProperty ("lfo_shapes", juce::var (shapes));
+    else
+        delete shapes;
     return juce::var (root);
 }
 
@@ -114,6 +138,8 @@ LoadReport fromVar (const juce::var& root, Preset& out)
     const auto& specs = parameterList();
     out.values = defaultValues();
     out.wavetables = {};
+    out.tuning = {};
+    out.lfoShapes = {};
     out.name = root.getProperty ("name", "Untitled").toString();
 
     auto* params = root.getProperty ("parameters", {}).getDynamicObject();
@@ -167,6 +193,28 @@ LoadReport fromVar (const juce::var& root, Preset& out)
                 report.invalidWavetables.add (key);
         }
     }
+
+    if (const auto t = root.getProperty ("tuning", {}); t.isObject())
+    {
+        TuningData data { t.getProperty ("name", "Tuning").toString(), t.getProperty ("scl", "").toString(),
+                          t.getProperty ("kbm", "").toString(), t.getProperty ("tun", "").toString() };
+        tuning::PitchTable table;
+        juce::String error;
+        if (tuning::tableFor (data, table, error))
+            out.tuning = data;
+        else
+            report.invalidTuning = error.isNotEmpty() ? error : juce::String ("unreadable tuning");
+    }
+
+    if (auto* shapes = root.getProperty ("lfo_shapes", {}).getDynamicObject())
+        for (int k = 0; k < kNumLfos; ++k)
+        {
+            const juce::String key = "lfo" + juce::String (k + 1);
+            if (! shapes->hasProperty (key))
+                continue;
+            if (! lfo::fromVar (shapes->getProperty (key), out.lfoShapes[(size_t) k]))
+                report.invalidLfoShapes.add (key);
+        }
 
     report.ok = true;
     return report;

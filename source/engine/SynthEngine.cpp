@@ -1,5 +1,7 @@
 #include "engine/SynthEngine.h"
 
+#include "dsp/LfoShapes.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -35,6 +37,10 @@ int factorForChoice (int choice) noexcept
 
 SynthEngine::SynthEngine()
 {
+    setTuningTable (tuning::standardTable());
+    lfo::drawnTable (dsp::kLfoFirstDrawn);  // builds the drawn shapes' tables here, not on the audio thread
+    for (int k = 0; k < kNumLfos; ++k)
+        setLfoShape (k, lfo::defaultCustom().curve);
     numParams = (int) specs.size();
     target.resize ((size_t) numParams);
     smoothNorm.resize ((size_t) numParams);
@@ -385,6 +391,9 @@ Voice* SynthEngine::newestVoice() noexcept
 
 void SynthEngine::noteOn (int note, float velocity) noexcept
 {
+    const float pitch = pitchOf (note);
+    if (std::isnan (pitch))
+        return;  // a key the keyboard mapping leaves unmapped
     // Track held keys (for mono/legato note priority).
     for (int i = 0; i < heldCount; ++i)
         if (heldStack[(size_t) i] == note)
@@ -410,7 +419,7 @@ void SynthEngine::noteOn (int note, float velocity) noexcept
         Voice* chosen = chooseVoice (priority, poly);
         roundRobinNext = (int) (chosen - voices.data()) + 1;
         const float glideFrom = (glideAlways && glideTime > 0.0f && lastPitch >= 0.0f) ? lastPitch : -1.0f;
-        chosen->start (note, velocity, glideFrom, glideTime, seedCounter, ctx);
+        chosen->start (note, velocity, glideFrom, glideTime, seedCounter, ctx, pitch);
         chosen->age = ++voiceCounter;
     }
     else  // Mono / Legato: always voice 0
@@ -422,12 +431,12 @@ void SynthEngine::noteOn (int note, float velocity) noexcept
         const bool overlapping = otherKeysHeld && v.isActive() && ! v.isReleasing();
         const bool glide = glideTime > 0.0f && (glideAlways || overlapping) && v.isActive();
         if (mode == 2 && overlapping)
-            v.legatoTo (note, velocity, glide ? glideTime : 0.0f);
+            v.legatoTo (note, velocity, glide ? glideTime : 0.0f, pitch);
         else
-            v.start (note, velocity, glide ? v.getCurrentPitch() : -1.0f, glideTime, seedCounter, ctx);
+            v.start (note, velocity, glide ? v.getCurrentPitch() : -1.0f, glideTime, seedCounter, ctx, pitch);
         v.age = ++voiceCounter;
     }
-    lastPitch = (float) note;
+    lastPitch = pitch;
 }
 
 void SynthEngine::noteOff (int note, float releaseVelocity) noexcept
@@ -457,8 +466,9 @@ void SynthEngine::noteOff (int note, float releaseVelocity) noexcept
         // Fall back to the held key with the highest priority (the most recent one for Newest).
         const int prev = monoNoteForPriority ((int) plain[(size_t) P.voicePriority]);
         const float glideTime = plain[(size_t) P.glideTime];
-        v.legatoTo (prev, heldVelocity[(size_t) prev], glideTime);
-        lastPitch = (float) prev;
+        const float prevPitch = std::isnan (pitchOf (prev)) ? (float) prev : pitchOf (prev);
+        v.legatoTo (prev, heldVelocity[(size_t) prev], glideTime, prevPitch);
+        lastPitch = prevPitch;
     }
     else
         releaseVoice (v, releaseVelocity);
@@ -523,7 +533,9 @@ void SynthEngine::updateControl (int n) noexcept
         const float rate = plain[(size_t) l.sync] > 0.5f ? synced : plain[(size_t) l.rate];
         const float smoothTime = plain[(size_t) l.smooth];
         auto& lfo = freeLfos[(size_t) k];
-        ctx.freeLfoValue[k] = lfo.smooth (lfo.advance ((int) plain[(size_t) l.shape], rate * dt),
+        const int shape = (int) plain[(size_t) l.shape];
+        ctx.lfoTables[k] = shape == dsp::kLfoCustom ? customLfo[(size_t) k].data() : dsp::LfoState::tableFor (shape);
+        ctx.freeLfoValue[k] = lfo.smooth (lfo.advance (shape, rate * dt, ctx.lfoTables[k]),
                                           smoothTime > 0.0f ? 1.0f - std::exp (-dt / smoothTime) : 1.0f);
     }
     ctx.freeLfosBefore = freeLfosBefore.data();
@@ -740,4 +752,23 @@ void SynthEngine::process (juce::AudioBuffer<float>& buffer, const juce::MidiBuf
     audioEpoch.fetch_add (1, std::memory_order_acq_rel);  // done with any table retired before this block
 }
 
+} // namespace autosynth
+
+namespace autosynth
+{
+void SynthEngine::setTuningTable (const tuning::PitchTable& table) noexcept
+{
+    for (int k = 0; k < tuning::kNumNotes; ++k)
+        notePitch[(size_t) k].store (table[(size_t) k], std::memory_order_relaxed);
+}
+
+void SynthEngine::setLfoShape (int lfoIndex, const draw::Curve& curve)
+{
+    if (lfoIndex < 0 || lfoIndex >= kNumLfos)
+        return;
+    float v[dsp::kLfoTableSize + 1];
+    lfo::renderTable (curve, v);
+    for (int i = 0; i <= dsp::kLfoTableSize; ++i)
+        customLfo[(size_t) lfoIndex][(size_t) i].store (v[i], std::memory_order_relaxed);
+}
 } // namespace autosynth

@@ -20,6 +20,11 @@ public:
     Hearing listen (const std::vector<float>& patch, const ListenNote& note, const juce::String& what,
                     CancellationToken& cancel) override;
     void setUserWavetables (const std::array<WavetableData, kNumOscillators>& tables) override { wavetables = tables; }
+    void setTuningAndShapes (const TuningData& t, const std::array<LfoShapeData, kNumLfos>& s) override
+    {
+        tuningData = t;
+        lfoShapes = s;
+    }
 
     bool setReferenceAudio (const juce::File& file, juce::String& error) override;
     void clearReferenceAudio() override;
@@ -32,6 +37,8 @@ public:
 
 private:
     analysis::UserWavetables wavetables {};
+    TuningData tuningData;
+    std::array<LfoShapeData, kNumLfos> lfoShapes {};
     std::optional<analysis::SoundFeatures> reference;
     juce::String refName;
     juce::var refForModel;

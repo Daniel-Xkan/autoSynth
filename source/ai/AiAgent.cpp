@@ -256,6 +256,7 @@ TurnResult AiAgent::runTurn (const juce::String& userText, const std::vector<flo
     const size_t rollback = history.size();
     PatchToolbox toolbox (startPatch, presets);
     toolbox.setUserTables (userTables);
+    toolbox.setExtras (extras);
     stopListen = false;
 
     auto failed = [&]
@@ -350,8 +351,18 @@ bool AiSession::sendPrompt (const juce::String& text, std::vector<float> base, s
         if (liveTables[o].isValid())
             infos[o] = { liveTables[o].name, liveTables[o].description, liveTables[o].numFrames };
     agentImpl.setUserTables (infos);
+    const auto liveTuning = patchTarget.getTuning();
+    const auto liveShapes = patchTarget.getLfoShapes();
+    PatchExtras extras;
+    extras.tuningName = liveTuning.isStandard() ? juce::String() : liveTuning.name;
+    for (int k = 0; k < kNumLfos; ++k)
+        extras.customShapeNames[(size_t) k] = liveShapes[(size_t) k].isValid() ? liveShapes[(size_t) k].name : lfo::defaultCustom().name;
+    agentImpl.setExtras (extras);
     if (listenerImpl != nullptr)
+    {
         listenerImpl->setUserWavetables (liveTables);
+        listenerImpl->setTuningAndShapes (liveTuning, liveShapes);
+    }
     worker = std::thread ([this, prompt = text, startPatch = std::move (base), callback = std::move (onDone)]
     {
         dispatch ([this, stillAlive = alive, userPrompt = prompt, turn = agentImpl.runTurn (prompt, startPatch, cancelToken), callback]
