@@ -289,9 +289,16 @@ public:
             menu->extraItems = [] (juce::PopupMenu& m)
             {
                 m.addSeparator();
+                m.addItem (1001, "Edit wavetable...");
                 m.addItem (1000, "Import wavetable...");
             };
-            menu->onExtraItem = [this] (int) { importFile(); };
+            menu->onExtraItem = [this] (int id)
+            {
+                if (id == 1001)
+                    openEditor();
+                else
+                    importFile();
+            };
         }
     }
 
@@ -310,7 +317,20 @@ public:
         wave.repaint();
     }
 
+    // Clicking the stacked frames opens the wavetable editor too.
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (wave.getBounds().contains (e.getPosition()))
+            openEditor();
+    }
+
 private:
+    void openEditor()
+    {
+        if (ctx.openWavetableEditor)
+            ctx.openWavetableEditor (osc - 1);
+    }
+
     void importFile()
     {
         // Decoding and mip-mapping run here on the message thread (never the audio thread); the

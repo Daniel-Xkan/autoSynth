@@ -66,40 +66,150 @@ void resampleCycle (const float* in, int m, float* out)
 } // namespace
 
 //==============================================================================
+namespace
+{
+// Spectral mode: frame `t` (0..1) between two frames, blending each partial's level and phase
+// (shortest way round). Works on the forward FFT of both frames.
+void spectralBlend (const std::vector<float>& sa, const std::vector<float>& sb, float t, std::vector<float>& work,
+                    juce::dsp::FFT& fft)
+{
+    std::fill (work.begin(), work.end(), 0.0f);
+    constexpr float pi = 3.14159265358979323846f;
+    for (int k = 0; k <= N / 2; ++k)
+    {
+        const float ar = sa[(size_t) (2 * k)], ai = sa[(size_t) (2 * k + 1)];
+        const float br = sb[(size_t) (2 * k)], bi = sb[(size_t) (2 * k + 1)];
+        const float ma = std::sqrt (ar * ar + ai * ai), mb = std::sqrt (br * br + bi * bi);
+        float pa = std::atan2 (ai, ar), pb = std::atan2 (bi, br);
+        if (ma < 1.0e-9f) pa = pb;
+        if (mb < 1.0e-9f) pb = pa;
+        float d = std::fmod (pb - pa + pi, 2.0f * pi);
+        if (d < 0.0f) d += 2.0f * pi;
+        d -= pi;
+        const float m = ma + t * (mb - ma), ph = pa + t * d;
+        work[(size_t) (2 * k)] = m * std::cos (ph);
+        work[(size_t) (2 * k + 1)] = m * std::sin (ph);
+    }
+    fft.performRealOnlyInverseTransform (work.data());
+}
+
+// Generated steps per pair of source frames (at most kSpectralSteps, and about 256 frames in all).
+int spectralSteps (int frames)
+{
+    return frames > 1 ? std::clamp (256 / (frames - 1), 1, UserWavetable::kSpectralSteps) : 1;
+}
+
+int playedFrameCount (const WavetableData& d)
+{
+    if (d.betweenFrames == 2 && d.numFrames > 1)
+        return (d.numFrames - 1) * spectralSteps (d.numFrames) + 1;
+    return d.numFrames;
+}
+} // namespace
+
+void UserWavetable::buildFrame (int fr, const float* in)
+{
+    // One frame at every mip level: level L keeps harmonics 1 .. 1024 >> L (DC removed).
+    juce::dsp::FFT fft (kFftOrder);
+    std::vector<float> spectrum ((size_t) N * 2, 0.0f), work ((size_t) N * 2);
+    std::copy (in, in + N, spectrum.begin());
+    fft.performRealOnlyForwardTransform (spectrum.data());
+    spectrum[0] = spectrum[1] = 0.0f;  // remove DC
+
+    const auto v = view();
+    for (int level = 0; level < kNumLevels; ++level)
+    {
+        const int maxHarmonic = 1024 >> level;
+        work = spectrum;
+        for (int k = maxHarmonic + 1; k <= N / 2; ++k)
+            work[(size_t) (2 * k)] = work[(size_t) (2 * k + 1)] = 0.0f;
+        fft.performRealOnlyInverseTransform (work.data());
+        auto* dst = const_cast<float*> (v.frame (level, fr));
+        std::copy (work.begin(), work.begin() + N, dst);
+        dst[N] = dst[0];
+    }
+}
+
 std::unique_ptr<UserWavetable> UserWavetable::create (WavetableData data)
+{
+    return createIncremental (std::move (data), nullptr, {});
+}
+
+std::unique_ptr<UserWavetable> UserWavetable::createIncremental (WavetableData data, const UserWavetable* previous,
+                                                                 const std::vector<int>& changedFrames)
 {
     if (! data.isValid() || data.numFrames > kMaxFrames)
         return nullptr;
     for (auto& s : data.samples)
         if (! std::isfinite (s))
             s = 0.0f;
+    data.betweenFrames = std::clamp (data.betweenFrames, 0, 2);
 
     std::unique_ptr<UserWavetable> t (new UserWavetable());
     t->src = std::move (data);
     const int frames = t->src.numFrames;
-    t->mips.assign ((size_t) kNumLevels * (size_t) frames * TableView::kStride, 0.0f);
+    t->playedFrames = playedFrameCount (t->src);
+    const size_t levelSize = (size_t) t->playedFrames * TableView::kStride;
+    t->mips.resize ((size_t) kNumLevels * levelSize);
 
-    juce::dsp::FFT fft (kFftOrder);
-    std::vector<float> spectrum ((size_t) N * 2), work ((size_t) N * 2);
-    const auto v = t->view();
-    for (int fr = 0; fr < frames; ++fr)
+    const bool reuse = previous != nullptr && previous->src.numFrames == frames
+                       && previous->src.betweenFrames == t->src.betweenFrames && previous->playedFrames == t->playedFrames;
+    std::vector<bool> dirty ((size_t) frames, ! reuse);
+    if (reuse)
+        for (int f : changedFrames)
+            if (f >= 0 && f < frames)
+                dirty[(size_t) f] = true;
+
+    const float* samples = t->src.samples.data();
+    if (t->src.betweenFrames != 2 || frames < 2)
     {
-        std::fill (spectrum.begin(), spectrum.end(), 0.0f);
-        const float* in = t->src.samples.data() + (size_t) fr * N;
-        std::copy (in, in + N, spectrum.begin());
-        fft.performRealOnlyForwardTransform (spectrum.data());
-        spectrum[0] = spectrum[1] = 0.0f;  // remove DC
-
-        for (int level = 0; level < kNumLevels; ++level)
+        for (int fr = 0; fr < frames; ++fr)
         {
-            const int maxHarmonic = 1024 >> level;
-            work = spectrum;
-            for (int k = maxHarmonic + 1; k <= N / 2; ++k)
-                work[(size_t) (2 * k)] = work[(size_t) (2 * k + 1)] = 0.0f;
-            fft.performRealOnlyInverseTransform (work.data());
-            auto* dst = const_cast<float*> (v.frame (level, fr));
-            std::copy (work.begin(), work.begin() + N, dst);
-            dst[N] = dst[0];
+            if (dirty[(size_t) fr])
+                t->buildFrame (fr, samples + (size_t) fr * N);
+            else
+                for (int level = 0; level < kNumLevels; ++level)
+                    std::copy_n (previous->view().frame (level, fr), TableView::kStride, const_cast<float*> (t->view().frame (level, fr)));
+        }
+        return t;
+    }
+
+    // Spectral: kSpectralSteps generated frames per pair; a generated frame depends on the
+    // two source frames around it.
+    juce::dsp::FFT fft (kFftOrder);
+    std::vector<float> sa ((size_t) N * 2), sb ((size_t) N * 2), work ((size_t) N * 2);
+    auto forward = [&] (int f, std::vector<float>& out)
+    {
+        std::fill (out.begin(), out.end(), 0.0f);
+        std::copy_n (samples + (size_t) f * N, N, out.begin());
+        fft.performRealOnlyForwardTransform (out.data());
+    };
+    const int S = spectralSteps (frames);
+    for (int pair = 0; pair < frames - 1; ++pair)
+    {
+        const bool pairDirty = dirty[(size_t) pair] || dirty[(size_t) pair + 1];
+        const int lastStep = pair == frames - 2 ? S : S - 1;
+        if (! pairDirty)
+        {
+            for (int s = 0; s <= lastStep; ++s)
+                for (int level = 0; level < kNumLevels; ++level)
+                    std::copy_n (previous->view().frame (level, pair * S + s), TableView::kStride,
+                                 const_cast<float*> (t->view().frame (level, pair * S + s)));
+            continue;
+        }
+        forward (pair, sa);
+        forward (pair + 1, sb);
+        for (int s = 0; s <= lastStep; ++s)
+        {
+            if (s == 0)
+                t->buildFrame (pair * S, samples + (size_t) pair * N);
+            else if (s == S)
+                t->buildFrame (pair * S + S, samples + (size_t) (pair + 1) * N);
+            else
+            {
+                spectralBlend (sa, sb, (float) s / (float) S, work, fft);
+                t->buildFrame (pair * S + s, work.data());
+            }
         }
     }
     return t;

@@ -13,7 +13,8 @@ add_executable(AutoSynthTests
     Batch2FeatureTests.cpp
     AiTests.cpp
     AiListenTests.cpp
-    UiTests.cpp)
+    UiTests.cpp
+    WavetableEditorTests.cpp)
 
 autosynth_link_shared_code(AutoSynthTests)
 target_link_libraries(AutoSynthTests PRIVATE Catch2::Catch2WithMain AutoSynthAiListen)

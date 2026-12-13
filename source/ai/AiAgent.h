@@ -62,6 +62,8 @@ public:
     TurnResult runTurn (const juce::String& userText, const std::vector<float>& startPatch, CancellationToken& cancel);
 
     void clearConversation() { history.clear(); }
+    // Names and descriptions of the oscillators' own tables, for the next turns' tools.
+    void setUserTables (const UserTables& t) { userTables = t; }
     const std::vector<Message>& conversation() const noexcept { return history; }
     const juce::String& systemPrompt() const noexcept { return system; }
     const std::vector<ToolDefinition>& toolDefinitions() const noexcept { return tools; }
@@ -101,6 +103,7 @@ private:
     juce::String system;
     std::vector<ToolDefinition> tools;
     std::vector<Message> history;
+    UserTables userTables {};
     SoundListener* soundListener = nullptr;
     std::atomic<bool> stopListen { false };
 };

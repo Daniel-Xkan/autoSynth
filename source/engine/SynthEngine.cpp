@@ -94,11 +94,27 @@ const UserWavetable* SynthEngine::getUserWavetable (int oscillator) const noexce
     return oscillator >= 0 && oscillator < kNumOscillators ? ownedTables[(size_t) oscillator].get() : nullptr;
 }
 
+void SynthEngine::setUserWavetableInfo (int oscillator, const juce::String& name, const juce::String& description)
+{
+    if (oscillator >= 0 && oscillator < kNumOscillators && ownedTables[(size_t) oscillator] != nullptr)
+        ownedTables[(size_t) oscillator]->setInfo (name, description);
+}
+
 void SynthEngine::collectRetiredWavetables()
 {
+    // A retired table can go once two more blocks have finished (the block that may have taken it
+    // from pendingTables has published what it uses) and the audio thread no longer lists it as
+    // playing or fading out.
     const auto now = audioEpoch.load (std::memory_order_acquire);
+    auto stillInUse = [this] (const UserWavetable* t)
+    {
+        for (auto& u : tablesInUse)
+            if (u.load (std::memory_order_acquire) == t)
+                return true;
+        return false;
+    };
     retiredTables.erase (std::remove_if (retiredTables.begin(), retiredTables.end(),
-                                         [now] (const RetiredTable& r) { return now >= r.epoch + 2; }),
+                                         [&] (const RetiredTable& r) { return now >= r.epoch + 2 && ! stillInUse (r.table.get()); }),
                          retiredTables.end());
 }
 
@@ -106,11 +122,51 @@ void SynthEngine::consumeUserWavetables() noexcept
 {
     for (int o = 0; o < kNumOscillators; ++o)
     {
-        UserWavetable* p = pendingTables[(size_t) o].exchange (nullptr, std::memory_order_acq_rel);
+        const auto i = (size_t) o;
+        if (fadeRemaining[i] > 0)
+            continue;  // the previous swap is still fading; take the next table after it
+        UserWavetable* p = pendingTables[i].exchange (nullptr, std::memory_order_acq_rel);
         if (p == nullptr)
             continue;
-        activeTables[(size_t) o] = p == clearedTableMarker() ? nullptr : p;
-        ctx.userTables[(size_t) o] = activeTables[(size_t) o] != nullptr ? activeTables[(size_t) o]->view() : TableView {};
+        const UserWavetable* previous = activeTables[i];
+        activeTables[i] = p == clearedTableMarker() ? nullptr : p;
+        fadingTables[i] = nullptr;
+        if (previous != nullptr && activeTables[i] != nullptr)
+        {
+            // Table replaced by another (live editing): fade the old one out.
+            fadingTables[i] = previous;
+            fadeLength[i] = fadeRemaining[i] = std::max (1, (int) (kTableFadeSeconds * (float) sampleRate));
+        }
+        tablesInUse[i * 2].store (activeTables[i], std::memory_order_release);
+        tablesInUse[i * 2 + 1].store (fadingTables[i], std::memory_order_release);
+        ctx.userTables[i] = activeTables[i] != nullptr ? activeTables[i]->view() : TableView {};
+    }
+}
+
+void SynthEngine::advanceTableFades (int n) noexcept
+{
+    for (int o = 0; o < kNumOscillators; ++o)
+    {
+        const auto i = (size_t) o;
+        auto& view = ctx.userTables[i];
+        if (fadeRemaining[i] <= 0 || fadingTables[i] == nullptr)
+        {
+            view.fadeFrom = nullptr;
+            view.fadeMix = 0.0f;
+            continue;
+        }
+        const auto old = fadingTables[i]->view();
+        view.fadeFrom = old.base;
+        view.fadeFrames = old.numFrames;
+        view.fadeStep = old.step;
+        view.fadeMix = (float) fadeRemaining[i] / (float) fadeLength[i];  // old table's weight this control block
+        fadeRemaining[i] -= n;
+        if (fadeRemaining[i] <= 0)
+        {
+            fadeRemaining[i] = 0;
+            fadingTables[i] = nullptr;
+            // Still read during this control block; published as free from the next block on.
+        }
     }
 }
 
@@ -123,7 +179,15 @@ void SynthEngine::prepare (double sr, int maxBlockSize)
     factor = 1;
     decimator.reset();
     effects.prepare (sr);
-    consumeUserWavetables();  // the audio thread is stopped while preparing
+    // The audio thread is stopped while preparing: finish any fade and take the latest table.
+    for (int o = 0; o < kNumOscillators; ++o)
+    {
+        fadeRemaining[(size_t) o] = 0;
+        fadingTables[(size_t) o] = nullptr;
+        tablesInUse[(size_t) o * 2 + 1].store (nullptr, std::memory_order_release);
+        ctx.userTables[(size_t) o].fadeFrom = nullptr;
+    }
+    consumeUserWavetables();
     audioEpoch.fetch_add (2, std::memory_order_acq_rel);
     reset();
     snapToTargets();
@@ -564,6 +628,7 @@ void SynthEngine::computeGlobalSources (float* src) noexcept
 void SynthEngine::renderChunk (float* L, float* R, int n) noexcept
 {
     updateControl (n);
+    advanceTableFades (n);
 
     // Voices (and the distortion) run at the oversampled rate.
     const int nOs = n * factor;
@@ -669,6 +734,9 @@ void SynthEngine::process (juce::AudioBuffer<float>& buffer, const juce::MidiBuf
         if ((*it).numBytes <= 3)
             handleMidiMessage ((*it).getMessage());
 
+    for (int o = 0; o < kNumOscillators; ++o)
+        if (fadingTables[(size_t) o] == nullptr)
+            tablesInUse[(size_t) o * 2 + 1].store (nullptr, std::memory_order_release);  // fade finished: free to delete
     audioEpoch.fetch_add (1, std::memory_order_acq_rel);  // done with any table retired before this block
 }
 

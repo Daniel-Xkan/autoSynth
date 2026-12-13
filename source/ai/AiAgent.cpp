@@ -255,6 +255,7 @@ TurnResult AiAgent::runTurn (const juce::String& userText, const std::vector<flo
     TurnResult result;
     const size_t rollback = history.size();
     PatchToolbox toolbox (startPatch, presets);
+    toolbox.setUserTables (userTables);
     stopListen = false;
 
     auto failed = [&]
@@ -341,9 +342,16 @@ bool AiSession::sendPrompt (const juce::String& text, std::vector<float> base, s
     if (worker.joinable())
         worker.join();
     cancelToken.reset();
-    // The listener hears the live user wavetables (the AI only changes parameters).
+    // The listener hears the live user wavetables (the AI only changes parameters); the tools
+    // see their names and descriptions.
+    const auto liveTables = patchTarget.getUserWavetables();
+    UserTables infos {};
+    for (size_t o = 0; o < liveTables.size(); ++o)
+        if (liveTables[o].isValid())
+            infos[o] = { liveTables[o].name, liveTables[o].description, liveTables[o].numFrames };
+    agentImpl.setUserTables (infos);
     if (listenerImpl != nullptr)
-        listenerImpl->setUserWavetables (patchTarget.getUserWavetables());
+        listenerImpl->setUserWavetables (liveTables);
     worker = std::thread ([this, prompt = text, startPatch = std::move (base), callback = std::move (onDone)]
     {
         dispatch ([this, stillAlive = alive, userPrompt = prompt, turn = agentImpl.runTurn (prompt, startPatch, cancelToken), callback]
