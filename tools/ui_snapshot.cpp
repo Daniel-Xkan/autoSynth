@@ -1,7 +1,8 @@
 // Renders the editor headlessly to PNGs, in light and dark, for design review against
 // docs/design/mockups and for CI (no window or audio device needed):
 //   autosynth_ui_snapshot --out <dir> [--scale 1]
-// States: main (idle), main with the on-screen keyboard (a chord held), main with an AI proposal pending, main after Apply, mod matrix,
+// States: main (idle), main with the on-screen keyboard (a chord held), main with an AI proposal pending,
+// main while Apply animates the controls (four frames), main after Apply, mod matrix,
 // preset browser, settings, more controls; the engine-upgrade controls (an imported user
 // wavetable, the Distortion panel with its mode, oversampling); and listen-and-refine with a
 // reference clip (mid-listening, then its proposal). Proposals come from a scripted provider
@@ -198,7 +199,28 @@ int main (int argc, char** argv)
         pump ([&] { return ! session.busy(); }, 10000);
         snap ("main-proposal");
 
-        session.apply();
+        // Apply animates the controls to their new values: frames at fixed times on a stepped
+        // clock (the parameters were all written at once; only the drawing travels).
+        {
+            auto& ctx = root.context();
+            double now = 0.0;
+            const auto realClock = ctx.clock;
+            ctx.clock = [&now] { return now; };
+            const bool reduced = session.reduceMotion();
+            session.setReduceMotion (false, false);
+            session.apply();
+            const double total = ui::ControlAnimator::kDurationMs;
+            int frame = 0;
+            for (double t : { 0.0, total * 0.2, total * 0.45, total * 0.75 })
+            {
+                now = t;
+                snap ("main-applying-" + juce::String (frame++));
+            }
+            now = total;
+            root.refresh (true);
+            ctx.clock = realClock;
+            session.setReduceMotion (reduced, false);
+        }
         snap ("main-applied");
 
         root.show (ui::EditorRoot::Overlay::ModMatrix);

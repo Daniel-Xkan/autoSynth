@@ -54,6 +54,17 @@ public:
     void setDark (bool dark, bool persist = true);
     const Theme& theme() const noexcept { return Theme::get (prefs.dark); }
 
+    // Motion: controls animate to new values after Apply / Undo / Redo / A/B unless reduced.
+    // Follows the system's Reduce motion setting until the user chooses in Settings.
+    bool reduceMotion() const noexcept { return prefs.reduceMotion.value_or (systemReduceMotion); }
+    bool reduceMotionFollowsSystem() const noexcept { return ! prefs.reduceMotion.has_value(); }
+    void setReduceMotion (bool reduce, bool persist = true);
+    void refreshSystemMotion();  // re-reads the system setting (when an editor opens)
+
+    // Called synchronously after Apply, Undo, Redo and A/B have written their values (once each),
+    // before anything repaints, so the editor can animate its controls. Message thread.
+    std::function<void()> onValuesJumped;
+
     //==========================================================================
     // AI
     struct Entry
@@ -156,6 +167,8 @@ private:
 
     AutoSynthProcessor& proc;
     UiPrefs prefs;
+    bool systemReduceMotion = false;
+    void valuesJumped();
     ai::AiSettings aiSettings;
     ai::ProcessorPatchTarget target;
     PresetStore store;

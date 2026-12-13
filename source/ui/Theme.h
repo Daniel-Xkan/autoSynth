@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 // Colour tokens from docs/design/DESIGN.md (plain architectural drawing: ink on paper).
 // Colour carries meaning only: red = an AI proposal not yet applied, blue = modulation.
 // Every control takes its colours from these tokens; a test checks them against DESIGN.md.
@@ -31,6 +33,8 @@ struct UiPrefs
 {
     bool dark = false;
     juce::String author;  // last author name typed when saving a preset
+    // Controls jump instead of animating. Unset: follow the system's Reduce motion setting.
+    std::optional<bool> reduceMotion;
 
     static juce::File defaultFile();
     static UiPrefs load (const juce::File& file = defaultFile());

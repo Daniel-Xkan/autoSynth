@@ -64,6 +64,8 @@ UiPrefs UiPrefs::load (const juce::File& file)
     {
         p.dark = (bool) v.getProperty ("dark", false);
         p.author = v.getProperty ("author", "").toString();
+        if (v.hasProperty ("reduceMotion"))
+            p.reduceMotion = (bool) v.getProperty ("reduceMotion", false);
     }
     return p;
 }
@@ -74,6 +76,8 @@ bool UiPrefs::save (const juce::File& file) const
     o->setProperty ("dark", dark);
     if (author.isNotEmpty())
         o->setProperty ("author", author);
+    if (reduceMotion.has_value())
+        o->setProperty ("reduceMotion", *reduceMotion);
     file.getParentDirectory().createDirectory();
     return file.replaceWithText (juce::JSON::toString (juce::var (o)));
 }

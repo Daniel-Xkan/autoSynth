@@ -71,6 +71,7 @@ target_sources(AutoSynth PRIVATE
     source/ui/PresetStore.cpp
     source/ui/EditorSession.cpp
     source/ui/LookAndFeel.cpp
+    source/ui/ControlAnimator.cpp
     source/ui/Controls.cpp
     source/ui/MainPage.cpp
     source/ui/Header.cpp

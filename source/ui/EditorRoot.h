@@ -3,7 +3,8 @@
 // The whole editor at its design size (1440 x 840, plus 84 px when the on-screen keyboard is
 // shown): header, synth page, chat panel, the keyboard strip and the overlays (mod matrix, more
 // controls, preset browser, settings). The plugin editor scales it to the window. A 30 Hz timer on the message thread re-reads parameter values (atomics) and
-// the session; nothing here touches the audio thread.
+// the session, and a display-link callback steps control animations; nothing here touches the
+// audio thread.
 
 #include "ui/ChatPanel.h"
 #include "ui/Header.h"
@@ -82,6 +83,9 @@ private:
     int wavetableOsc = 0;
     int cpuTick = 0;
     int lastLearnTarget = -1;
+    // Steps control animations (after Apply / Undo / Redo / A/B) at the display's frame rate;
+    // idle otherwise. The 30 Hz timer also advances them where there is no display link.
+    juce::VBlankAttachment vblank { this, [this] { if (ctx.animating()) refresh(); } };
 };
 
 } // namespace autosynth::ui
