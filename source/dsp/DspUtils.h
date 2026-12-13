@@ -4,6 +4,8 @@
 // once prepared.
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -343,12 +345,38 @@ enum LfoMode
     kLfoLoop = 4      // 0 -> end once, then loops start phase -> end
 };
 
+// LFO shapes (lfoN_shape, choices::lfoShapes()). Shapes from kLfoFirstDrawn on are read from a
+// table (kLfoTableSize + 1 values over one cycle, the last = the value at the cycle's end): the
+// built-in drawn shapes and Custom (the shape drawn in the LFO's editor).
+enum LfoShapeId
+{
+    kLfoSine = 0, kLfoTriangle, kLfoSawUp, kLfoSawDown, kLfoSquare, kLfoSampleHold, kLfoSmoothRandom,
+    kLfoPerlin = 7,   // 1-D gradient noise (Perlin): a new random slope every cycle, smooth in between
+    kLfoLorenz = 8,   // x of the Lorenz attractor (sigma 10, rho 28, beta 8/3), scaled to -1..1
+    kLfoFirstDrawn = 9,
+    kLfoNumDrawn = 5, // Duck, Pluck, Ramp Exp, Steps 4, Bounce
+    kLfoCustom = 14
+};
+constexpr int kLfoTableSize = 256;
+using LfoTable = std::array<std::atomic<float>, kLfoTableSize + 1>;
+
+// Reads a table at phase 0..1 (linear interpolation; relaxed atomics: the table may be redrawn
+// from the message thread while it plays).
+inline float readLfoTable (const std::atomic<float>* t, float phase) noexcept
+{
+    const float x = clamp01 (phase) * (float) kLfoTableSize;
+    const int i = std::min ((int) x, kLfoTableSize - 1);
+    const float a = t[i].load (std::memory_order_relaxed), b = t[i + 1].load (std::memory_order_relaxed);
+    return a + (x - (float) i) * (b - a);
+}
+
 struct LfoState
 {
     float phase = 0.0f;
     float held = 0.0f, prevHeld = 0.0f;
     float smoothed = 0.0f;
     bool primed = false;  // smoothed holds a value
+    float lx = 1.0f, ly = 1.0f, lz = 1.0f;  // Lorenz state
     Random rng;
 
     void reset (float startPhase, uint32_t seed) noexcept
@@ -358,7 +386,19 @@ struct LfoState
         held = rng.bipolar();
         prevHeld = rng.bipolar();
         primed = false;
+        // Lorenz: a start on the attractor that depends on the seed (deterministic per note).
+        // (Its own generator, so the S&H / random sequences stay as they were.)
+        Random start;
+        start.seed (seed ^ 0x9E3779B9u);
+        lx = 1.0f + 8.0f * start.bipolar();
+        ly = 1.0f + 8.0f * start.bipolar();
+        lz = 25.0f + 5.0f * start.bipolar();
+        for (int i = 0; i < 200; ++i)  // settle onto the attractor
+            lorenzStep (0.01f);
     }
+
+    // Table of a built-in drawn shape (nullptr for the others; Custom's table comes from the engine).
+    static const std::atomic<float>* tableFor (int shape) noexcept;
 
     // Phase a note starts from in each trigger mode (Sustain and Loop start at the beginning of the cycle).
     static float startPhaseFor (int mode, float startPhase) noexcept
@@ -368,12 +408,16 @@ struct LfoState
 
     // Advance by `cycles` in the given trigger mode and return the shape value (-1..1).
     // `point` is the start phase (Sustain: hold point, Loop: loop start); keyDown matters for Sustain.
-    float advanceMode (int shape, float cycles, int mode, float point, bool keyDown) noexcept
+    // `table` is the shape's table for drawn shapes (see LfoShapeId), else unused.
+    float advanceMode (int shape, float cycles, int mode, float point, bool keyDown, const std::atomic<float>* table = nullptr) noexcept
     {
+        const float before = phase;
+        bool moved = true;
         switch (mode)
         {
             case kLfoOneShot:
                 phase = std::min (1.0f, phase + cycles);
+                moved = phase != before;
                 break;
             case kLfoSustain:
                 if (keyDown)
@@ -383,6 +427,7 @@ struct LfoState
                 }
                 else
                     phase = std::min (1.0f, phase + cycles);
+                moved = phase != before;
                 break;
             case kLfoLoop:
                 phase += cycles;
@@ -394,15 +439,16 @@ struct LfoState
                     else
                     {
                         phase = clamp01 (point) + std::fmod (phase - 1.0f, loopLength);
-                        prevHeld = held;
-                        held = rng.bipolar();
+                        newCycle();
                     }
                 }
                 break;
             default:
-                return advance (shape, cycles);
+                return advance (shape, cycles, table);
         }
-        return value (shape);
+        if (moved && shape == kLfoLorenz)
+            lorenzAdvance (cycles);
+        return value (shape, table);
     }
 
     // One-pole smoothing of the output; coef = 1 - exp(-dt / smoothTime), 1 = off.
@@ -419,35 +465,86 @@ struct LfoState
     }
 
     // Advance by `cycles` and return the shape value (-1..1).
-    float advance (int shape, float cycles) noexcept
+    float advance (int shape, float cycles, const std::atomic<float>* table = nullptr) noexcept
     {
         phase += cycles;
         if (phase >= 1.0f)
         {
             phase -= std::floor (phase);
-            prevHeld = held;
-            held = rng.bipolar();
+            newCycle();
         }
-        return value (shape);
+        if (shape == kLfoLorenz)
+            lorenzAdvance (cycles);
+        return value (shape, table);
     }
 
-    float value (int shape) const noexcept
+    float value (int shape, const std::atomic<float>* table = nullptr) const noexcept
     {
         const float p = phase;
         switch (shape)
         {
-            case 0: return std::sin (kTwoPi * p);
-            case 1: return p < 0.25f ? 4.0f * p : (p < 0.75f ? 2.0f - 4.0f * p : 4.0f * p - 4.0f);
-            case 2: return 2.0f * p - 1.0f;
-            case 3: return 1.0f - 2.0f * p;
-            case 4: return p < 0.5f ? 1.0f : -1.0f;
-            case 5: return held;
-            case 6:
+            case kLfoSine: return std::sin (kTwoPi * p);
+            case kLfoTriangle: return p < 0.25f ? 4.0f * p : (p < 0.75f ? 2.0f - 4.0f * p : 4.0f * p - 4.0f);
+            case kLfoSawUp: return 2.0f * p - 1.0f;
+            case kLfoSawDown: return 1.0f - 2.0f * p;
+            case kLfoSquare: return p < 0.5f ? 1.0f : -1.0f;
+            case kLfoSampleHold: return held;
+            case kLfoSmoothRandom:
             {
                 const float t = 0.5f - 0.5f * std::cos (kPi * p);
                 return prevHeld + (held - prevHeld) * t;
             }
-            default: return 0.0f;
+            case kLfoPerlin:
+            {
+                // Gradient noise between two lattice points with slopes prevHeld and held; the
+                // quintic fade makes it smooth (Perlin, "Improving noise", 2002). |n| <= 0.5 -> x2.
+                const float a = prevHeld * p, b = held * (p - 1.0f);
+                const float f = p * p * p * (p * (p * 6.0f - 15.0f) + 10.0f);
+                return std::clamp (2.0f * (a + (b - a) * f), -1.0f, 1.0f);
+            }
+            case kLfoLorenz: return std::clamp (lx / 20.0f, -1.0f, 1.0f);
+            default:
+                return table != nullptr ? readLfoTable (table, p) : 0.0f;
+        }
+    }
+
+private:
+    void newCycle() noexcept
+    {
+        prevHeld = held;
+        held = rng.bipolar();
+    }
+
+    // Lorenz: one LFO cycle is 0.75 time units (about one loop of a lobe). RK2 steps of at most
+    // 0.005 (at most 64 per call, so very fast rates slow down rather than cost more).
+    void lorenzAdvance (float cycles) noexcept
+    {
+        float t = std::min (cycles * 0.75f, 0.32f);
+        const int steps = std::clamp ((int) std::ceil (t / 0.005f), 1, 64);
+        const float h = t / (float) steps;
+        for (int i = 0; i < steps; ++i)
+            lorenzStep (h);
+    }
+
+    void lorenzStep (float h) noexcept
+    {
+        auto f = [] (float x, float y, float z, float& dx, float& dy, float& dz)
+        {
+            dx = 10.0f * (y - x);
+            dy = x * (28.0f - z) - y;
+            dz = x * y - (8.0f / 3.0f) * z;
+        };
+        float dx1, dy1, dz1, dx2, dy2, dz2;
+        f (lx, ly, lz, dx1, dy1, dz1);
+        f (lx + h * dx1, ly + h * dy1, lz + h * dz1, dx2, dy2, dz2);
+        lx += 0.5f * h * (dx1 + dx2);
+        ly += 0.5f * h * (dy1 + dy2);
+        lz += 0.5f * h * (dz1 + dz2);
+        if (! std::isfinite (lx) || std::abs (lx) > 60.0f || std::abs (ly) > 80.0f || lz < -10.0f || lz > 90.0f)
+        {
+            lx = 1.0f;  // never leaves the attractor in practice; guard anyway
+            ly = 1.0f;
+            lz = 25.0f;
         }
     }
 };

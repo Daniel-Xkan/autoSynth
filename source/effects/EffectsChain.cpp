@@ -45,6 +45,17 @@ void EffectsChain::reset()
     flangerPhase = 0.0f;
     fxFilter.reset();
     compEnv = 0.0f;
+    for (auto* xs : { &xoverLow, &xoverHigh, &lowAllpass })
+        for (auto& x : *xs)
+            x.reset();
+    xoverLowHz = xoverHighHz = -1.0f;
+    bandEnv = {};
+    bandGainDb = {};
+    reverbModPhase = 0.0f;
+    for (auto& ch : reverbShelves)
+        for (auto& b : ch)
+            b.reset();
+    reverbShelfCache.fill (-12345.0f);
     for (auto& l : chorusLines) l.reset();
     chorusFb = {};
     phaserZ = {};
@@ -202,6 +213,20 @@ void EffectsChain::distortion (float* L, float* R, int nOs, int factor, const fl
 
 void EffectsChain::compressor (float* L, float* R, int n, const float* p, float wet) noexcept
 {
+    if (p[P.compMode] > 0.5f)
+    {
+        multibandCompressor (L, R, n, p, wet);
+        return;
+    }
+    const float input = dbToGain (p[P.compInputGain]);
+    if (input != 1.0f)
+        for (int s = 0; s < n; ++s)
+        {
+            // Input gain is part of the wet path: the dry share keeps the original level.
+            const float dl = L[s], dr = R[s];
+            L[s] = dl + wet * (dl * input - dl);
+            R[s] = dr + wet * (dr * input - dr);
+        }
     const float threshold = p[P.compThreshold];
     const float ratio = std::max (1.0f, p[P.compRatio]);
     const float attack = std::exp (-1.0f / (std::max (0.05f, p[P.compAttack]) * 0.001f * sr));
@@ -217,6 +242,86 @@ void EffectsChain::compressor (float* L, float* R, int n, const float* p, float 
         const float g = dbToGain (-reductionDb) * makeup;
         L[s] += wet * (L[s] * g - L[s]);
         R[s] += wet * (R[s] * g - R[s]);
+    }
+}
+
+void EffectsChain::multibandCompressor (float* L, float* R, int n, const float* p, float wet) noexcept
+{
+    const float f1 = std::clamp (p[P.compLowFreq], 20.0f, 0.45f * sr);
+    const float f2 = std::clamp (std::max (p[P.compHighFreq], f1 * 1.05f), 20.0f, 0.45f * sr);
+    constexpr float q = 0.70710678f;
+    if (f1 != xoverLowHz)
+    {
+        xoverLowHz = f1;
+        for (auto& x : xoverLow)
+            for (int k = 0; k < 2; ++k)
+            {
+                x.lp[(size_t) k].lowPass (sr, f1, q);
+                x.hp[(size_t) k].highPass (sr, f1, q);
+            }
+    }
+    if (f2 != xoverHighHz)
+    {
+        xoverHighHz = f2;
+        for (auto* xs : { &xoverHigh, &lowAllpass })
+            for (auto& x : *xs)
+                for (int k = 0; k < 2; ++k)
+                {
+                    x.lp[(size_t) k].lowPass (sr, f2, q);
+                    x.hp[(size_t) k].highPass (sr, f2, q);
+                }
+    }
+
+    const float input = dbToGain (p[P.compInputGain]);
+    const float makeup = dbToGain (p[P.compMakeup]);
+    const float attack = std::exp (-1.0f / (std::max (0.05f, p[P.compAttack]) * 0.001f * sr));
+    const float release = std::exp (-1.0f / (std::max (1.0f, p[P.compRelease]) * 0.001f * sr));
+    const float downSlope = (1.0f - 1.0f / std::max (1.0f, p[P.compRatio])) * clamp01 (p[P.compDownward]);
+    const float upSlope = (1.0f - 1.0f / std::max (1.0f, p[P.compUpRatio])) * clamp01 (p[P.compUpward]);
+    float thr[3], upThr[3], bandGain[3];
+    for (int b = 0; b < 3; ++b)
+    {
+        thr[b] = p[P.compBandThreshold[(size_t) b]];
+        upThr[b] = p[P.compBandUpThreshold[(size_t) b]];
+        bandGain[b] = p[P.compBandGain[(size_t) b]];
+    }
+
+    for (int s = 0; s < n; ++s)
+    {
+        float band[2][3];
+        float* io[2] = { L, R };
+        for (int c = 0; c < 2; ++c)
+        {
+            const float x = io[c][s] * input;
+            float low, rest, lowLp, lowHp;
+            xoverLow[(size_t) c].split (x, low, rest);
+            xoverHigh[(size_t) c].split (rest, band[c][1], band[c][2]);
+            lowAllpass[(size_t) c].split (low, lowLp, lowHp);
+            band[c][0] = lowLp + lowHp;
+        }
+        float outL = 0.0f, outR = 0.0f;
+        for (int b = 0; b < 3; ++b)
+        {
+            const float level = std::max (std::abs (band[0][b]), std::abs (band[1][b]));
+            float& env = bandEnv[(size_t) b];
+            env = level + (level > env ? attack : release) * (env - level);
+            const float db = gainToDb (env);
+            float gainDb = bandGain[b];
+            if (db > thr[b])
+                gainDb -= (db - thr[b]) * downSlope;
+            else if (db < upThr[b])
+            {
+                // Upward: at most 18 dB, and fading out below -90 dB so silence stays silent.
+                const float floorFade = std::clamp ((db + 100.0f) / 10.0f, 0.0f, 1.0f);
+                gainDb += std::min (18.0f, (upThr[b] - db) * upSlope) * floorFade;
+            }
+            bandGainDb[(size_t) b] = gainDb;
+            const float g = dbToGain (gainDb);
+            outL += band[0][b] * g;
+            outR += band[1][b] * g;
+        }
+        L[s] += wet * (outL * makeup - L[s]);
+        R[s] += wet * (outR * makeup - R[s]);
     }
 }
 
@@ -376,6 +481,32 @@ void EffectsChain::reverb (float* L, float* R, int n, const float* p, float wet)
     const float pre = std::max (1.0f, p[P.reverbPreDelay] * 0.001f * sr);
     const float width = clamp01 (p[P.reverbWidth]);
 
+    // Delay-line modulation: each line's length wobbles by up to 1.5 ms, the lines spread in phase
+    // (and slightly in rate) so the echoes stop lining up into a metallic ring. Updated once per
+    // control block (the change per block is a small fraction of a sample).
+    const float modDepth = clamp01 (p[P.reverbModDepth]) * 0.0015f * sr;
+    reverbModPhase += std::max (0.0f, p[P.reverbModRate]) * (float) n / sr;
+    reverbModPhase -= std::floor (reverbModPhase);
+    float lens[kLines];
+    for (int k = 0; k < kLines; ++k)
+    {
+        const float wobble = modDepth > 0.0f ? modDepth * std::sin (kTwoPi * (reverbModPhase * (1.0f + 0.07f * (float) k) + 0.125f * (float) k)) : 0.0f;
+        lens[k] = std::clamp (fdnLen[(size_t) k] + wobble, 2.0f, (float) fdn[(size_t) k].capacity() - 2.0f);
+    }
+
+    // Shelves on the tail.
+    const float shelf[4] = { p[P.reverbLowShelfFreq], p[P.reverbLowShelfGain], p[P.reverbHighShelfFreq], p[P.reverbHighShelfGain] };
+    if (! std::equal (std::begin (shelf), std::end (shelf), reverbShelfCache.begin()))
+    {
+        std::copy (std::begin (shelf), std::end (shelf), reverbShelfCache.begin());
+        for (auto& ch : reverbShelves)
+        {
+            ch[0].lowShelf (sr, shelf[0], shelf[1]);
+            ch[1].highShelf (sr, shelf[2], shelf[3]);
+        }
+    }
+    const bool shelves = shelf[1] != 0.0f || shelf[3] != 0.0f;
+
     for (int s = 0; s < n; ++s)
     {
         preDelay[0].push (L[s]);
@@ -396,7 +527,7 @@ void EffectsChain::reverb (float* L, float* R, int n, const float* p, float wet)
 
         float y[kLines];
         for (int k = 0; k < kLines; ++k)
-            y[k] = fdnDamp[(size_t) k].lowpass (fdn[(size_t) k].read (fdnLen[(size_t) k])) * gains[k];
+            y[k] = fdnDamp[(size_t) k].lowpass (fdn[(size_t) k].read (lens[k])) * gains[k];
 
         // 8x8 Hadamard mix (normalised).
         for (int len = 1; len < kLines; len <<= 1)
@@ -421,6 +552,11 @@ void EffectsChain::reverb (float* L, float* R, int n, const float* p, float wet)
         }
         outL *= 0.5f;
         outR *= 0.5f;
+        if (shelves)
+        {
+            outL = reverbShelves[0][1].process (reverbShelves[0][0].process (outL));
+            outR = reverbShelves[1][1].process (reverbShelves[1][0].process (outR));
+        }
         const float mid = 0.5f * (outL + outR), side = 0.5f * (outL - outR) * width;
         const float wL = mid + side, wR = mid - side;
         L[s] += wet * (wL - L[s]);

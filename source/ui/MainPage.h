@@ -46,6 +46,8 @@ public:
     // Selected mod source (0..envelopes-1 = ENV, then LFOs) and effect tab.
     void selectSource (int i);
     void selectEffect (int i);
+    // Oscillator panel's second row: unison (false) or FM / RM / sync (true). 0-based oscillator.
+    void showOscModRow (int oscillator, bool on);
     int selectedEffect() const noexcept { return fxSel; }
 
     void dragOperationStarted (const juce::DragAndDropTarget::SourceDetails&) override;

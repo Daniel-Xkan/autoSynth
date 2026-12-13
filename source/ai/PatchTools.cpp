@@ -1,5 +1,7 @@
 #include "ai/PatchTools.h"
 
+#include "dsp/DspUtils.h"
+
 #include "preset/Preset.h"
 
 #include <cmath>
@@ -285,7 +287,8 @@ std::vector<ToolDefinition> PatchToolbox::definitions (const PresetLibrary* pres
 
     d.push_back ({ "get_patch",
                    "Returns the current patch: every parameter that differs from its default (plain units, choices as text) "
-                   "and the active modulation slots. Parameters not listed are at their catalogue default.",
+                   "and the active modulation slots. Parameters not listed are at their catalogue default. Also the "
+                   "microtuning's name (\"tuning\", when not standard 12-TET) and the name of each LFO's drawn Custom shape.",
                    schema ({ { "group", prop ("string", "Optional: only parameters whose group or id prefix matches, e.g. \"Filter 1\" or \"osc2\".") },
                              { "include_defaults", prop ("boolean", "Also list parameters at their default value. Default false.") } },
                            {}) });
@@ -427,6 +430,24 @@ ToolOutcome PatchToolbox::getPatch (const juce::var& input) const
     }
     if (! tables.isEmpty())
         result.getDynamicObject()->setProperty ("user_wavetables", tables);  // wavetable "User" plays these
+
+    // Microtuning (not a parameter): its name, when it is not standard.
+    if (extras.tuningName.isNotEmpty() && (filter.isEmpty() || filter.containsIgnoreCase ("tun") || filter.equalsIgnoreCase ("Master")))
+        result.getDynamicObject()->setProperty ("tuning", extras.tuningName);
+    // LFOs playing their drawn shape ("Custom"): the shape's name.
+    juce::Array<juce::var> shapes;
+    for (int k = 0; k < kNumLfos; ++k)
+    {
+        const int shapeParam = findParamIndex ("lfo" + std::to_string (k + 1) + "_shape");
+        if (shapeParam < 0 || (int) std::lround (values[(size_t) shapeParam]) != dsp::kLfoCustom)
+            continue;
+        if (filter.isNotEmpty() && ! ("lfo" + juce::String (k + 1)).startsWithIgnoreCase (filter)
+            && ! juce::String ("LFO " + juce::String (k + 1)).equalsIgnoreCase (filter))
+            continue;
+        shapes.add (makeObject ({ { "lfo", k + 1 }, { "custom_shape", extras.customShapeNames[(size_t) k].isNotEmpty() ? extras.customShapeNames[(size_t) k] : juce::String ("Custom") } }));
+    }
+    if (! shapes.isEmpty())
+        result.getDynamicObject()->setProperty ("lfo_custom_shapes", shapes);
     ToolOutcome o;
     o.result = resultJson (result);
     return o;
@@ -798,11 +819,45 @@ juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
         return nullptr;
     };
 
+    // Low / mid / high copies of one setting (the multiband compressor's bands) whose ranges,
+    // defaults and descriptions match apart from the band are written once, as
+    // "comp_{low,mid,high}_gain: ... - ... each band".
+    const char* bands[] = { "low", "mid", "high" };
+    auto bandKey = [&] (const ParamSpec& s, int& band) -> std::string
+    {
+        for (int b = 0; b < 3; ++b)
+        {
+            const std::string w = std::string ("_") + bands[b] + "_", phrase = std::string ("the ") + bands[b] + " band";
+            const auto at = s.id.find (w);
+            if (at == std::string::npos || s.description.find (phrase) == std::string::npos)
+                continue;
+            band = b;
+            auto d = s.description;
+            d.replace (d.find (phrase), phrase.size(), "each band");
+            return s.id.substr (0, at) + "_{}_" + s.id.substr (at + w.size()) + "|" + std::to_string (s.min) + "|" + std::to_string (s.max) + "|"
+                   + std::to_string (s.defaultValue) + "|" + d;
+        }
+        band = -1;
+        return {};
+    };
+    std::map<std::string, int> bandCount;
+    for (const auto& s : specs)
+    {
+        int b = -1;
+        if (const auto k = bandKey (s, b); ! k.empty())
+            ++bandCount[k];
+    }
+
     std::string group;
     for (const auto& s : specs)
     {
         if (s.group == "Mod Matrix")
             continue;
+        int band = -1;
+        const auto bk = bandKey (s, band);
+        const bool merged = ! bk.empty() && bandCount[bk] == 3;
+        if (merged && band > 0)
+            continue;  // written with the low band
         if (const auto& model = firstWithSignature[groupSignature[s.group]]; model != s.group && prefixOf (s.id) != s.id)
         {
             if (group == s.group)
@@ -835,7 +890,7 @@ juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
             juce::StringArray ids;
             for (const auto& o : specs)
                 if (o.group == s.group)
-                    ids.add (juce::String (o.id) + ": def " + formatValue (o, o.defaultValue));
+                    ids.add (juce::String (o.id) + ": def " + numberText (o.defaultValue));
             p << ids.joinIntoString (", ") << " (each " << numberText (s.min) << ".." << numberText (s.max)
               << " int) - Place of each effect in the chain, 1 = first; effects run in ascending position, ties keep the "
                  "default order. To move one effect, renumber the positions. Global distortion placed after another effect runs "
@@ -882,6 +937,13 @@ juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
                     range << " (mid " << numberText (s.centre) << ")";
                 break;
         }
+        if (merged)
+        {
+            const auto at = s.id.find ("_low_");
+            p << s.id.substr (0, at) << "_{low,mid,high}_" << s.id.substr (at + 5) << ": " << range << ", def "
+              << formatValue (s, s.defaultValue) << (s.modulatable ? " ~mod" : "") << " - " << bk.substr (bk.rfind ('|') + 1) << "\n";
+            continue;
+        }
         p << s.id << ": " << range << ", def " << formatValue (s, s.defaultValue) << (s.modulatable ? " ~mod" : "");
         // Repeated sections (osc 2-3, env 2-4, ...) describe a parameter the same way apart from the
         // section number: describe it once and point the others at it.
@@ -890,7 +952,16 @@ juce::String buildSystemPrompt (const std::vector<ParamSpec>& specs)
         if (it == seen.end())
         {
             seen[key] = s.id;
-            p << " - " << s.description;
+            // The options are already listed as the range: drop a repeat of them in the description.
+            juce::String desc (s.description);
+            if (s.type == ParamType::Choice)
+            {
+                juce::StringArray c;
+                for (const auto& x : s.choices)
+                    c.add (x);
+                desc = desc.replace ("Options: " + c.joinIntoString (", ") + ". ", "");
+            }
+            p << " - " << desc;
         }
         else
             p << " - same as " << it->second;

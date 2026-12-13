@@ -128,6 +128,15 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
         add (s.slots, find, specs, o + "unison_spread", "Spread");
         add (s.slots, find, specs, o + "unison_stack", "Stack");
         add (s.slots, find, specs, o + "unison_frame_spread", "Frames");
+        // The "Mod" tab: oscillator FM, ring modulation and hard sync.
+        const int before = (int) s.slots.size();
+        add (s.slots, find, specs, o + "fm_source", "FM from");
+        add (s.slots, find, specs, o + "fm_amount", "FM");
+        add (s.slots, find, specs, o + "rm_source", "RM from");
+        add (s.slots, find, specs, o + "rm_amount", "RM");
+        add (s.slots, find, specs, o + "sync_source", "Sync to");
+        if ((int) s.slots.size() > before)
+            s.modFirst = before;
         L.oscillators.push_back (std::move (s));
     }
 
@@ -202,7 +211,17 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
     static const std::map<std::string, const char*> shortLabels { { "eq_low_resonance", "Low Reso" }, { "eq_high_resonance", "High Reso" },
                                                                   { "dist_filter_cutoff", "Filter Freq" }, { "dist_filter_resonance", "Filter Reso" },
                                                                   { "dist_filter_type", "Filter Type" }, { "flanger_stereo_phase", "Stereo" },
-                                                                  { "filterfx_resonance", "Reso" } };
+                                                                  { "filterfx_resonance", "Reso" }, { "comp_input_gain", "Input" },
+                                                                  { "comp_low_freq", "Low X" }, { "comp_high_freq", "High X" },
+                                                                  { "comp_low_threshold", "Low Down" }, { "comp_low_up_threshold", "Low Up" },
+                                                                  { "comp_low_gain", "Low Gain" }, { "comp_mid_threshold", "Mid Down" },
+                                                                  { "comp_mid_up_threshold", "Mid Up" }, { "comp_mid_gain", "Mid Gain" },
+                                                                  { "comp_high_threshold", "High Down" }, { "comp_high_up_threshold", "High Up" },
+                                                                  { "comp_high_gain", "High Gain" }, { "comp_up_ratio", "Up Ratio" },
+                                                                  { "comp_downward", "Downward" }, { "comp_upward", "Upward" },
+                                                                  { "reverb_mod_rate", "Mod Rate" }, { "reverb_mod_depth", "Mod Depth" },
+                                                                  { "reverb_low_shelf_freq", "Low Freq" }, { "reverb_low_shelf_gain", "Low Gain" },
+                                                                  { "reverb_high_shelf_freq", "High Freq" }, { "reverb_high_shelf_gain", "High Gain" } };
     // Effects: every parameter with the prefix gets a slot (new effect parameters appear automatically).
     for (const auto& info : choices::effects())
     {
@@ -224,6 +243,19 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
             else
                 add (s.slots, find, specs, id, shortLabels.count (id.toStdString()) ? juce::String (shortLabels.at (id.toStdString())) : juce::String());
         }
+        // The compressor's mode decides which settings apply.
+        if (const int mode = find (s.prefix + "mode"); mode >= 0 && info.id == "comp")
+            for (auto& slot : s.slots)
+            {
+                const juce::String id (specs[(size_t) slot.param].id);
+                const bool multi = id.contains ("_low_") || id.contains ("_mid_") || id.contains ("_high_")
+                                   || id.endsWith ("_freq") || id.endsWith ("up_ratio") || id.endsWith ("downward") || id.endsWith ("upward");
+                if (multi || id == "comp_threshold")
+                {
+                    slot.showWhen = mode;
+                    slot.showWhenValue = multi ? 1 : 0;
+                }
+            }
         if (s.enableParam >= 0 || ! s.slots.empty())
             L.effects.push_back (std::move (s));
     }

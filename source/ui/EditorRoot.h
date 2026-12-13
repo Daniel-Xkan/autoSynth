@@ -13,6 +13,7 @@
 #include "ui/ModMatrixPage.h"
 #include "ui/PresetBrowser.h"
 #include "ui/SettingsPanel.h"
+#include "ui/lfo/LfoEditor.h"
 #include "ui/wavetable/WavetableEditor.h"
 
 namespace autosynth::ui
@@ -34,12 +35,16 @@ public:
         More,
         Presets,
         Settings,
-        Wavetable  // the wavetable editor, full window over the synth
+        Wavetable,  // the wavetable editor, full window over the synth
+        LfoShape    // the drawable LFO shape editor, full window over the synth
     };
     void show (Overlay o);
     // Opens the wavetable editor for an oscillator (0-based).
     void openWavetableEditor (int oscillator);
     WavetableEditor* wavetableEditor() const { return dynamic_cast<WavetableEditor*> (overlayComp.get()); }
+    // Opens the LFO shape editor for an LFO (0-based).
+    void openLfoEditor (int lfo);
+    LfoEditor* lfoEditor() const { return dynamic_cast<LfoEditor*> (overlayComp.get()); }
     Overlay overlay() const noexcept { return current; }
 
     void paint (juce::Graphics&) override;
@@ -79,7 +84,7 @@ private:
     std::unique_ptr<KeysPanel> keysPanel;
     std::unique_ptr<juce::Component> overlayComp;
     Overlay current = Overlay::None;
-    int wavetableOsc = 0;
+    int wavetableOsc = 0, lfoShapeIndex = 0;
     int cpuTick = 0;
     int lastLearnTarget = -1;
 };

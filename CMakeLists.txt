@@ -43,6 +43,8 @@ target_sources(AutoSynth PRIVATE
     source/params/ParameterList.cpp
     source/dsp/Wavetable.cpp
     source/dsp/UserWavetable.cpp
+    source/dsp/Tuning.cpp
+    source/dsp/LfoShapes.cpp
     source/wavetable/FrameDsp.cpp
     source/wavetable/WavetableDocument.cpp
     source/wavetable/AudioSlicer.cpp
@@ -85,7 +87,8 @@ target_sources(AutoSynth PRIVATE
     source/ui/draw/DrawCanvas.cpp
     source/ui/wavetable/WavetableEditSession.cpp
     source/ui/wavetable/WavetablePanels.cpp
-    source/ui/wavetable/WavetableEditor.cpp)
+    source/ui/wavetable/WavetableEditor.cpp
+    source/ui/lfo/LfoEditor.cpp)
 
 # Embedded resources: Barlow (the only typeface in the UI, OFL) and the factory presets.
 file(GLOB AUTOSYNTH_FACTORY_PRESETS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/presets/*.json)

@@ -298,7 +298,40 @@ preset::Preset AutoSynthProcessor::getCurrentPreset() const
     for (int o = 0; o < kNumOscillators; ++o)
         if (const auto* t = getUserWavetable (o))
             p.wavetables[(size_t) o] = *t;
+    p.tuning = tuningData;
+    p.lfoShapes = lfoShapes;
     return p;
+}
+
+bool AutoSynthProcessor::setTuning (const TuningData& t, juce::String* error)
+{
+    tuning::PitchTable table;
+    juce::String e;
+    if (! tuning::tableFor (t, table, e))
+    {
+        if (error != nullptr)
+            *error = e;
+        return false;
+    }
+    tuningData = t.isStandard() ? TuningData {} : t;
+    engine.setTuningTable (table);
+    return true;
+}
+
+bool AutoSynthProcessor::loadTuningFile (const juce::File& file, juce::String& error)
+{
+    auto t = tuningData;
+    if (! tuning::loadFile (file, t, error))
+        return false;
+    return setTuning (t, &error);
+}
+
+void AutoSynthProcessor::setLfoShape (int lfoIndex, const LfoShapeData& shape)
+{
+    if (lfoIndex < 0 || lfoIndex >= kNumLfos)
+        return;
+    lfoShapes[(size_t) lfoIndex] = shape.isValid() ? LfoShapeData { shape.name, lfo::sanitise (shape.curve) } : LfoShapeData {};
+    engine.setLfoShape (lfoIndex, shape.isValid() ? lfoShapes[(size_t) lfoIndex].curve : lfo::defaultCustom().curve);
 }
 
 juce::String AutoSynthProcessor::getPresetJson() const
@@ -325,6 +358,11 @@ void AutoSynthProcessor::applyPreset (const preset::Preset& p)
         else if (! (*current == t))
             setUserWavetableInfo (o, t.name, t.description);
     }
+    if (p.tuning != tuningData)
+        setTuning (p.tuning);
+    for (int k = 0; k < kNumLfos; ++k)
+        if (p.lfoShapes[(size_t) k] != lfoShapes[(size_t) k])
+            setLfoShape (k, p.lfoShapes[(size_t) k]);
 }
 
 bool AutoSynthProcessor::loadUserWavetableFile (int oscillator, const juce::File& file, juce::String& error)

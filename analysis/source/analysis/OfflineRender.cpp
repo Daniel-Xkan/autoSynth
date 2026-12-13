@@ -88,6 +88,15 @@ AudioClip renderValues (const std::vector<float>& values, const UserWavetables& 
     for (int o = 0; o < kNumOscillators; ++o)
         if (const auto& t = wavetables[(size_t) o]; t.isValid())
             engine->setUserWavetable (o, UserWavetable::create (t));
+    {
+        tuning::PitchTable table;
+        juce::String error;
+        tuning::tableFor (settings.tuning, table, error);  // the standard table if it does not parse
+        engine->setTuningTable (table);
+        for (int k = 0; k < kNumLfos; ++k)
+            if (settings.lfoShapes[(size_t) k].isValid())
+                engine->setLfoShape (k, settings.lfoShapes[(size_t) k].curve);
+    }
     engine->prepare (sr, block);
 
     struct Event { int sample; bool on; int note; int velocity; };
@@ -137,7 +146,10 @@ AudioClip renderValues (const std::vector<float>& values, const UserWavetables& 
 
 AudioClip renderPreset (const preset::Preset& preset, const RenderSettings& settings, RenderInfo* info)
 {
-    return renderValues (preset.values, preset.wavetables, settings, info);
+    auto s = settings;
+    s.tuning = preset.tuning;
+    s.lfoShapes = preset.lfoShapes;
+    return renderValues (preset.values, preset.wavetables, s, info);
 }
 
 bool renderPresetFile (const juce::File& presetFile, const RenderSettings& settings,

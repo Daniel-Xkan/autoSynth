@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace autosynth
@@ -84,6 +85,7 @@ struct VoiceContext
     float lfoCyclesPerSecondSynced[kNumLfos] {};  // tempo-synced rates (cycles/s), used when sync is on
     float freeLfoValue[kNumLfos] {};              // shared value for LFOs in Free mode
     const dsp::LfoState* freeLfosBefore = nullptr; // shared Free-mode LFO states before this block's advance
+    const std::atomic<float>* lfoTables[kNumLfos] {};  // table of each LFO's current drawn shape (nullptr = not drawn)
     std::array<TableView, kNumOscillators> userTables {};  // imported tables (invalid view = none)
     bool perVoiceDistortion = false;
     float distortionFade = 0.0f;  // enable fade of the distortion (0 = off)
@@ -98,10 +100,12 @@ public:
     void setOversampling (int factor) noexcept;
     void reset();
 
-    // Start a new note. `glideFrom` < 0 means no glide.
-    void start (int note, float velocity, float glideFrom, float glideTime, uint32_t seed, const VoiceContext& ctx);
+    // Start a new note. `glideFrom` < 0 means no glide. `pitch` is the key's tuned pitch in MIDI
+    // note units (microtuning); NaN = the key number itself (12-tone equal temperament).
+    void start (int note, float velocity, float glideFrom, float glideTime, uint32_t seed, const VoiceContext& ctx,
+                float pitch = std::numeric_limits<float>::quiet_NaN());
     // Change pitch without retriggering (legato). Glide time 0 jumps immediately.
-    void legatoTo (int note, float velocity, float glideTime);
+    void legatoTo (int note, float velocity, float glideTime, float pitch = std::numeric_limits<float>::quiet_NaN());
     // Key released; `liftVelocity` (0..1) is the note-off velocity (the Lift source).
     void release (float liftVelocity = 0.0f);
     void kill();
@@ -128,6 +132,9 @@ private:
         std::array<float, kMaxUnison> phaseR {};  // right channel while split by the Stereo source
         std::array<float, 2> lastLevel {};
         bool split = false;
+        // Hard sync: the output runs one sample late so a restart's step can be smoothed on both
+        // sides (polyBLEP). Per channel: the held sample (before level) and its level.
+        std::array<float, 2> heldRaw {}, heldGain {};
     };
 
     // A destination modulated differently per channel by the Stereo source.
@@ -147,6 +154,9 @@ private:
     void patchStereo (int channel) noexcept;  // 0 left, 1 right, -1 back to centre
     void renderSub (float* busL[3], float* busR[3], int n, float pitch);
     void renderNoise (float* busL[3], float* busR[3], int n);
+    // Order in which the oscillators render this block: FM, RM and sync sources first. In a loop
+    // (osc 1 from osc 2 and osc 2 from osc 1) the later one hears the other's previous block.
+    int renderOrder (std::array<int, kNumOscillators>& order) const noexcept;
     static void routeTo (int destination, float*& l, float*& r, float* busL[3], float* busR[3], bool& both);
 
     const ParamIndices& P = ParamIndices::get();
@@ -178,6 +188,16 @@ private:
     std::array<bool, kNumLfos> lfoFollowsFree {};  // Free mode: state copied from the shared LFO
     std::array<OscState, kNumOscillators> osc;
     float subPhase = 0.0f, subLastLevel = 0.0f, noiseLastLevel = 0.0f;
+
+    // Oscillator cross-modulation (FM, RM, hard sync). Each source's raw wave (before level and
+    // pan; mono) for this block: osc 1-3, sub, noise. A source that is off leaves zeros.
+    static constexpr int kSrcBufSub = kNumOscillators, kSrcBufNoise = kNumOscillators + 1, kNumSrcBufs = kNumOscillators + 2;
+    std::array<std::array<float, kMaxVoiceBlock>, kNumSrcBufs> srcBuf {};
+    std::array<float, kNumSrcBufs> srcInc {};  // each source's phase increment per sample (0 = off)
+    // Hard sync masters: for every sample, how long ago (0..1 sample) the oscillator's cycle
+    // restarted in that sample, or -1. Tracked at the oscillator's own pitch (no unison detune).
+    std::array<std::array<float, kMaxVoiceBlock>, kNumOscillators> restartAt {};
+    std::array<float, kNumOscillators> syncPhase {};
     dsp::Random rng;
     float pink[7] {};
     float pinkPole[3] {}, pinkIn[3] {}, noiseGain = 1.0f;

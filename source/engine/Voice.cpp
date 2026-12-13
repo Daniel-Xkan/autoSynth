@@ -114,8 +114,9 @@ void Voice::reset()
     std::fill (std::begin (pink), std::end (pink), 0.0f);
 }
 
-void Voice::start (int newNote, float vel, float glideFrom, float glideTime, uint32_t seed, const VoiceContext& ctx)
+void Voice::start (int newNote, float vel, float glideFrom, float glideTime, uint32_t seed, const VoiceContext& ctx, float pitch)
 {
+    const float tuned = std::isnan (pitch) ? (float) newNote : pitch;
     const bool wasActive = active;
     if (! wasActive)
         reset();
@@ -126,7 +127,7 @@ void Voice::start (int newNote, float vel, float glideFrom, float glideTime, uin
     releasing = false;
     keyDown = true;
     sustained = false;
-    targetNote = (float) newNote;
+    targetNote = tuned;
     lift = 0.0f;
 
     std::copy (ctx.plain, ctx.plain + vals.size(), vals.begin());
@@ -135,7 +136,7 @@ void Voice::start (int newNote, float vel, float glideFrom, float glideTime, uin
         currentNote = glideFrom;
     else
         currentNote = targetNote;
-    legatoTo (newNote, vel, glideFrom >= 0.0f ? glideTime : 0.0f);
+    legatoTo (newNote, vel, glideFrom >= 0.0f ? glideTime : 0.0f, tuned);
 
     rng.seed (seed);
     noteRandom = rng.bipolar();
@@ -163,17 +164,22 @@ void Voice::start (int newNote, float vel, float glideFrom, float glideTime, uin
             ph = p - std::floor (p);
         }
         osc[(size_t) i].phaseR = osc[(size_t) i].phase;
+        osc[(size_t) i].heldRaw = osc[(size_t) i].heldGain = {};
+        syncPhase[(size_t) i] = startPhase - std::floor (startPhase);
     }
     subPhase = 0.0f;
+    for (auto& b : srcBuf)
+        b.fill (0.0f);
+    srcInc.fill (0.0f);
 }
 
-void Voice::legatoTo (int newNote, float vel, float glideTime)
+void Voice::legatoTo (int newNote, float vel, float glideTime, float pitch)
 {
     note = newNote;
     velocity = vel;
     keyDown = true;
     sustained = false;
-    targetNote = (float) newNote;
+    targetNote = std::isnan (pitch) ? (float) newNote : pitch;
     // The glide restarts from wherever the pitch is now. Octave scaling makes the time per octave.
     glideFrom = currentNote;
     glideElapsed = 0.0f;
@@ -222,12 +228,13 @@ void Voice::updateSources (const VoiceContext& ctx, int n)
         const float delay = vals[(size_t) l.delay];
         const bool waiting = secondsSinceStart < delay;
         float value;
+        const auto* table = ctx.lfoTables[k];
         if (freeMode)
-            value = lfo.advance (shape, rate * ctx.controlSeconds);
+            value = lfo.advance (shape, rate * ctx.controlSeconds, table);
         else if (waiting)
-            value = lfo.value (shape);  // holds its start value until the delay is over
+            value = lfo.value (shape, table);  // holds its start value until the delay is over
         else
-            value = lfo.advanceMode (shape, rate * ctx.controlSeconds, mode, vals[(size_t) l.phase], ! releasing);
+            value = lfo.advanceMode (shape, rate * ctx.controlSeconds, mode, vals[(size_t) l.phase], ! releasing, table);
         const float smoothTime = vals[(size_t) l.smooth];
         value = lfo.smooth (value, smoothTime > 0.0f ? 1.0f - std::exp (-ctx.controlSeconds / smoothTime) : 1.0f);
 
@@ -339,13 +346,55 @@ void Voice::routeTo (int destination, float*& l, float*& r, float* busL[3], floa
     r = busR[bus];
 }
 
+int Voice::renderOrder (std::array<int, kNumOscillators>& order) const noexcept
+{
+    // Oscillator j must render before i when i takes FM, RM or sync from j.
+    auto dependsOn = [this] (int i, int j)
+    {
+        const auto& o = P.osc[(size_t) i];
+        const int fm = (int) vals[(size_t) o.fmSource] - 1, rm = (int) vals[(size_t) o.rmSource] - 1;
+        const int sync = (int) vals[(size_t) o.syncSource] - 1;
+        return i != j && ((fm == j && vals[(size_t) o.fmAmount] > 0.0f) || (rm == j && vals[(size_t) o.rmAmount] > 0.0f) || sync == j);
+    };
+    std::array<bool, kNumOscillators> done {};
+    for (int k = 0; k < kNumOscillators; ++k)
+    {
+        int pick = -1;
+        for (int i = 0; i < kNumOscillators && pick < 0; ++i)
+        {
+            if (done[(size_t) i])
+                continue;
+            bool ready = true;
+            for (int j = 0; j < kNumOscillators; ++j)
+                ready = ready && (done[(size_t) j] || ! dependsOn (i, j));
+            if (ready)
+                pick = i;
+        }
+        if (pick < 0)  // a loop: take the lowest one left
+            for (int i = 0; i < kNumOscillators && pick < 0; ++i)
+                if (! done[(size_t) i])
+                    pick = i;
+        done[(size_t) pick] = true;
+        order[(size_t) k] = pick;
+    }
+    return kNumOscillators;
+}
+
 void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, float pitch, const VoiceContext& ctx, int channels)
 {
     const auto& o = P.osc[(size_t) index];
     auto& state = osc[(size_t) index];
+    const bool writesSource = channels != 2;  // the right half of a stereo split re-uses the left's source data
     if (vals[(size_t) o.enable] < 0.5f)
     {
         state.lastLevel = {};
+        state.heldRaw = state.heldGain = {};
+        if (writesSource)
+        {
+            std::fill (srcBuf[(size_t) index].begin(), srcBuf[(size_t) index].begin() + n, 0.0f);
+            std::fill (restartAt[(size_t) index].begin(), restartAt[(size_t) index].begin() + n, -1.0f);
+            srcInc[(size_t) index] = 0.0f;
+        }
         return;
     }
 
@@ -358,7 +407,7 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
     const int warpMode = (int) vals[(size_t) o.warpMode];
     const float warp = clamp01 (vals[(size_t) o.warpAmount]);
     const float oscPitch = pitch + 12.0f * vals[(size_t) o.octave] + vals[(size_t) o.semitone] + vals[(size_t) o.fine] * 0.01f;
-    const float baseInc = midiToHz (oscPitch) / sampleRate;
+    const float baseInc = std::min (midiToHz (oscPitch) / sampleRate, 0.49f);
 
     const int U = std::clamp ((int) vals[(size_t) o.unisonVoices], 1, kMaxUnison);
     const float detune = vals[(size_t) o.unisonDetune];
@@ -368,6 +417,41 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
     const float detunePower = vals[(size_t) o.unisonDetunePower];
     const float frameSpread = vals[(size_t) o.unisonFrameSpread];
     const float pan = vals[(size_t) o.pan];
+
+    // Cross-modulation sources (rendered earlier this block; see renderOrder()).
+    auto source = [&] (int choice, int amountId, float& amount) -> const float*
+    {
+        const int src = choice - 1;  // "Off" = 0
+        amount = clamp01 (vals[(size_t) amountId]);
+        if (src < 0 || src == index || src >= kNumSrcBufs || amount <= 0.0f)
+            return nullptr;
+        return srcBuf[(size_t) src].data();
+    };
+    float fmAmount = 0.0f, rmAmount = 0.0f;
+    const int fmChoice = (int) vals[(size_t) o.fmSource], rmChoice = (int) vals[(size_t) o.rmSource];
+    const float* fm = source (fmChoice, o.fmAmount, fmAmount);
+    const float* rm = source (rmChoice, o.rmAmount, rmAmount);
+    const int syncSrc = (int) vals[(size_t) o.syncSource] - 1;
+    const bool syncOn = syncSrc >= 0 && syncSrc < kNumOscillators && syncSrc != index;
+    const float* restarts = syncOn ? restartAt[(size_t) syncSrc].data() : nullptr;
+
+    // FM depth in cycles of phase. The index is capped so the sidebands stay below the voice
+    // rate's Nyquist frequency with a margin: Carson's rule puts ~98% of the power within
+    // carrier + (index + 1) x modulator, and the Bessel tail past that still aliases audibly, so
+    // the cap keeps about 3.5 more sidebands in band (the folded tail is then below -40 dB).
+    float fmDepth = 0.0f, fmRatio = 0.0f;
+    if (fm != nullptr)
+    {
+        const int src = fmChoice - 1;
+        fmRatio = src == kSrcBufNoise ? 1.0f : std::clamp (srcInc[(size_t) src] / std::max (baseInc, 1.0e-6f), 0.0f, 64.0f);
+        float index_ = fmAmount * 4.0f * kPi;  // up to about 12.6 radians
+        if (src != kSrcBufNoise && srcInc[(size_t) src] > 0.0f)
+            index_ = std::min (index_, std::max (0.0f, (0.48f - baseInc) / srcInc[(size_t) src] - 3.5f));
+        fmDepth = index_ / kTwoPi;
+    }
+    float rmRatio = 0.0f;
+    if (rm != nullptr)
+        rmRatio = rmChoice - 1 == kSrcBufNoise ? 0.0f : std::clamp (srcInc[(size_t) (rmChoice - 1)] / std::max (baseInc, 1.0e-6f), 0.0f, 64.0f);
 
     // Warp: how much faster than the phase the table is read (for band-limiting) and its settings.
     float warpMul = 1.0f;
@@ -388,8 +472,11 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
         warpMul = formantMul;
     else if (warpMode == 8)
         warpMul = 0.5f / pulseWidth;
+    // Sidebands of FM and RM sit above the carrier's own harmonics: read a darker mip level so the
+    // carrier's harmonics plus the sidebands stay in band.
+    const float modMul = (1.0f + (fmDepth * kTwoPi + 1.0f) * fmRatio * (fm != nullptr ? 1.0f : 0.0f)) * (1.0f + rmRatio);
 
-    float inc[kMaxUnison], gl[kMaxUnison], gr[kMaxUnison], pos[kMaxUnison];
+    float inc[kMaxUnison], gl[kMaxUnison], gr[kMaxUnison], gm[kMaxUnison], pos[kMaxUnison];
     int mips[kMaxUnison];
     float power = 0.0f;
     const float centreGain = std::min (1.0f, 2.0f * (1.0f - blend));
@@ -401,12 +488,13 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
         const float cents = unisonDetunePosition (u, U, detunePower) * detune * detune * 100.0f;
         const float semis = unisonStackSemitones (stack, u, U, centre);
         inc[u] = std::min (baseInc * std::exp2 ((cents * 0.01f + semis) / 12.0f), 0.49f);  // never above Nyquist: keeps phase in [0, 1)
-        mips[u] = WavetableBank::levelForIncrement (inc[u] * warpMul);
+        mips[u] = WavetableBank::levelForIncrement (inc[u] * warpMul * modMul);
         pos[u] = clamp01 (position + d * frameSpread * 0.5f);
         const float g = U == 1 ? 1.0f : (centre ? centreGain : sideGain);
         panGains (pan + d * spread, gl[u], gr[u]);
         gl[u] *= g;
         gr[u] *= g;
+        gm[u] = g;
         power += g * g;
     }
     const float norm = power > 0.0f ? 1.0f / std::sqrt (power) : 0.0f;
@@ -416,67 +504,162 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
     bool both;
     routeTo ((int) vals[(size_t) o.destination], outL, outR, busL, busR, both);
 
+    // One sample of the (warped) wave at phase p.
+    auto readAt = [&] (float p, int mip, float position_u) noexcept
+    {
+        switch (warpMode)
+        {
+            case 1: p = p - warp * 0.9f * std::sin (kTwoPi * p) / kTwoPi; return table.read (mip, position_u, p);
+            case 2: p = std::min (p * syncMul, 0.99999f); return table.read (mip, position_u, p);
+            case 3: p *= syncMul; p -= std::floor (p); return table.read (mip, position_u, p);
+            case 4:
+            {
+                const float m = p < 0.5f ? 2.0f * p : 2.0f * (1.0f - p);
+                const float a = table.read (mip, position_u, p);
+                const float b = table.read (mip, position_u, std::min (m, 0.99999f));
+                return a + warp * (b - a);
+            }
+            case 5:
+            {
+                const float v = table.read (mip, position_u, p);
+                return std::round (v * quantSteps) / quantSteps;
+            }
+            case 6:
+                p += warp * 0.25f * std::sin (kTwoPi * 2.0f * p);
+                p -= std::floor (p);
+                return table.read (mip, position_u, p);
+            case 7:
+            {
+                float q = p * formantMul;
+                q -= std::floor (q);
+                const float window = 1.0f - windowDepth * (0.5f + 0.5f * std::cos (kTwoPi * p));
+                return table.read (mip, position_u, q) * window * windowGain;
+            }
+            case 8:
+            {
+                const float q = p < pulseWidth ? 0.5f * p / pulseWidth : 0.5f + 0.5f * (p - pulseWidth) / (1.0f - pulseWidth);
+                return table.read (mip, position_u, std::min (q, 0.99999f));
+            }
+            default: return table.read (mip, position_u, p);
+        }
+    };
+
     const bool toL = (channels & 1) != 0, toR = (channels & 2) != 0;
     auto& phases = channels == 2 ? state.phaseR : state.phase;
     const float startL = state.lastLevel[0] * norm, startR = state.lastLevel[1] * norm;
     const float endLevel = level * norm;
+    float* raw = writesSource ? srcBuf[(size_t) index].data() : nullptr;
+    float* restartOut = writesSource ? restartAt[(size_t) index].data() : nullptr;
+    float& masterPhase = syncPhase[(size_t) index];
+    if (! syncOn)
+        state.heldRaw = state.heldGain = {};
     for (int i = 0; i < n; ++i)
     {
-        float sL = 0.0f, sR = 0.0f;
+        // This oscillator as a sync master: where its own cycle restarts.
+        if (restartOut != nullptr)
+        {
+            masterPhase += baseInc;
+            if (masterPhase >= 1.0f)
+            {
+                masterPhase -= 1.0f;
+                restartOut[i] = std::min (1.0f, masterPhase / std::max (baseInc, 1.0e-9f));
+            }
+            else
+                restartOut[i] = -1.0f;
+        }
+        const float restart = restarts != nullptr ? restarts[i] : -1.0f;
+        const float fmOffset = fm != nullptr ? fmDepth * fm[i] : 0.0f;
+
+        float sL = 0.0f, sR = 0.0f, sM = 0.0f, prevL = 0.0f, prevR = 0.0f;
         for (int u = 0; u < U; ++u)
         {
             float& ph = phases[(size_t) u];
-            ph += inc[u];
-            if (ph >= 1.0f)
-                ph -= 1.0f;
-            float p = ph;
             const int mip = mips[u];
             const float position_u = pos[u];
-            float s;
-            switch (warpMode)
+            float jump = 0.0f, kink = 0.0f, f = 0.0f;
+            if (restart >= 0.0f)
             {
-                case 1: p = p - warp * 0.9f * std::sin (kTwoPi * p) / kTwoPi; s = table.read (mip, position_u, p); break;
-                case 2: p = std::min (p * syncMul, 0.99999f); s = table.read (mip, position_u, p); break;
-                case 3: p *= syncMul; p -= std::floor (p); s = table.read (mip, position_u, p); break;
-                case 4:
+                // Hard sync: the cycle restarted `restart` samples ago. The step from where the wave
+                // was to its start is smoothed by a polyBLEP over this sample and the previous one.
+                f = restart;
+                float before = ph + (1.0f - f) * inc[u] + fmOffset;
+                before -= std::floor (before);
+                float after = fmOffset;
+                after -= std::floor (after);
+                jump = readAt (after, mip, position_u) - readAt (before, mip, position_u);
+                // The slope changes too: a polyBLAMP smooths that corner (per-sample slopes from
+                // central differences of the wave, limited so a sharp corner cannot blow it up).
+                auto slope = [&] (float q) noexcept
                 {
-                    const float m = p < 0.5f ? 2.0f * p : 2.0f * (1.0f - p);
-                    const float a = table.read (mip, position_u, p);
-                    const float b = table.read (mip, position_u, std::min (m, 0.99999f));
-                    s = a + warp * (b - a);
-                    break;
-                }
-                case 5:
-                    s = table.read (mip, position_u, p);
-                    s = std::round (s * quantSteps) / quantSteps;
-                    break;
-                case 6:
-                    p += warp * 0.25f * std::sin (kTwoPi * 2.0f * p);
-                    p -= std::floor (p);
-                    s = table.read (mip, position_u, p);
-                    break;
-                case 7:
-                {
-                    float q = p * formantMul;
-                    q -= std::floor (q);
-                    const float window = 1.0f - windowDepth * (0.5f + 0.5f * std::cos (kTwoPi * p));
-                    s = table.read (mip, position_u, q) * window * windowGain;
-                    break;
-                }
-                case 8:
-                {
-                    const float q = p < pulseWidth ? 0.5f * p / pulseWidth : 0.5f + 0.5f * (p - pulseWidth) / (1.0f - pulseWidth);
-                    s = table.read (mip, position_u, std::min (q, 0.99999f));
-                    break;
-                }
-                default: s = table.read (mip, position_u, p); break;
+                    constexpr float e = 1.0f / 1024.0f;
+                    float a = q - e, b = q + e;
+                    a -= std::floor (a);
+                    b -= std::floor (b);
+                    return (readAt (b, mip, position_u) - readAt (a, mip, position_u)) / (2.0f * e) * inc[u];
+                };
+                kink = std::clamp (slope (after) - slope (before), -2.0f, 2.0f);
+                ph = f * inc[u];
+            }
+            else
+            {
+                ph += inc[u];
+                if (ph >= 1.0f)
+                    ph -= 1.0f;
+            }
+            float p = ph + fmOffset;
+            if (fm != nullptr)
+                p -= std::floor (p);
+            float s = readAt (p, mip, position_u);
+            if (jump != 0.0f || kink != 0.0f)
+            {
+                // Two-sample polyBLEP (step) and polyBLAMP (corner) residuals around the restart.
+                const float g = 1.0f - f;
+                const float h = 0.5f * jump, k = kink / 6.0f;
+                s += -h * g * g + k * g * g * g;
+                const float back = h * f * f + k * f * f * f;
+                prevL += back * gl[u];
+                prevR += back * gr[u];
             }
             sL += s * gl[u];
             sR += s * gr[u];
+            sM += s * gm[u];
         }
+        if (rm != nullptr)
+        {
+            const float ring = 1.0f - rmAmount + rmAmount * rm[i];
+            sL *= ring;
+            sR *= ring;
+            sM *= ring;
+            prevL *= ring;
+            prevR *= ring;
+        }
+        if (raw != nullptr)
+            raw[i] = sM * norm;
         const float t = (float) (i + 1) / (float) n;
-        sL *= startL + (endLevel - startL) * t;
-        sR *= startR + (endLevel - startR) * t;
+        const float gainL = startL + (endLevel - startL) * t, gainR = startR + (endLevel - startR) * t;
+        if (syncOn)
+        {
+            // One sample late: emit the held sample with its correction, hold this one.
+            const float outSL = (state.heldRaw[0] + prevL) * state.heldGain[0];
+            const float outSR = (state.heldRaw[1] + prevR) * state.heldGain[1];
+            if (toL)
+            {
+                state.heldRaw[0] = sL;
+                state.heldGain[0] = gainL;
+            }
+            if (toR)
+            {
+                state.heldRaw[1] = sR;
+                state.heldGain[1] = gainR;
+            }
+            sL = outSL;
+            sR = outSR;
+        }
+        else
+        {
+            sL *= gainL;
+            sR *= gainR;
+        }
         if (toL)
             outL[i] += sL;
         if (toR)
@@ -489,6 +672,8 @@ void Voice::renderOscillator (int index, float* busL[3], float* busR[3], int n, 
                 busR[1][i] += sR;
         }
     }
+    if (writesSource)
+        srcInc[(size_t) index] = baseInc;
     if (toL)
         state.lastLevel[0] = level;
     if (toR)
@@ -500,6 +685,8 @@ void Voice::renderSub (float* busL[3], float* busR[3], int n, float pitch)
     if (vals[(size_t) P.subEnable] < 0.5f)
     {
         subLastLevel = 0.0f;
+        std::fill (srcBuf[kSrcBufSub].begin(), srcBuf[kSrcBufSub].begin() + n, 0.0f);
+        srcInc[kSrcBufSub] = 0.0f;
         return;
     }
     const float level = vals[(size_t) P.subLevel];
@@ -540,6 +727,7 @@ void Voice::renderSub (float* busL[3], float* busR[3], int n, float pitch)
             case 3: s = 2.0f * p - 1.0f - blep (p); break;
             default: s = std::sin (kTwoPi * p); break;
         }
+        srcBuf[kSrcBufSub][(size_t) i] = s;
         const float g = subLastLevel + (level - subLastLevel) * (float) (i + 1) / (float) n;
         outL[i] += s * g * gl;
         outR[i] += s * g * gr;
@@ -550,6 +738,7 @@ void Voice::renderSub (float* busL[3], float* busR[3], int n, float pitch)
         }
     }
     subLastLevel = level;
+    srcInc[kSrcBufSub] = dt;
 }
 
 void Voice::renderNoise (float* busL[3], float* busR[3], int n)
@@ -557,6 +746,7 @@ void Voice::renderNoise (float* busL[3], float* busR[3], int n)
     if (vals[(size_t) P.noiseEnable] < 0.5f)
     {
         noiseLastLevel = 0.0f;
+        std::fill (srcBuf[kSrcBufNoise].begin(), srcBuf[kSrcBufNoise].begin() + n, 0.0f);
         return;
     }
     const float level = vals[(size_t) P.noiseLevel];
@@ -581,6 +771,7 @@ void Voice::renderNoise (float* busL[3], float* busR[3], int n)
             s = (pink[0] + pink[1] + pink[2] + s * 0.1848f) * 0.25f;
         }
         s *= noiseGain;
+        srcBuf[kSrcBufNoise][(size_t) i] = s;
         const float g = noiseLastLevel + (level - noiseLastLevel) * (float) (i + 1) / (float) n;
         outL[i] += s * g * gl;
         outR[i] += s * g * gr;
@@ -633,7 +824,12 @@ void Voice::render (float* outL, float* outR, int n, const VoiceContext& ctx)
     float* busL[3] = { bufL[0], bufL[1], bufL[2] };
     float* busR[3] = { bufR[0], bufR[1], bufR[2] };
 
-    for (int i = 0; i < kNumOscillators; ++i)
+    // Sub and noise first: they can be FM / RM sources of the oscillators.
+    renderSub (busL, busR, n, pitch);
+    renderNoise (busL, busR, n);
+    std::array<int, kNumOscillators> order {};
+    renderOrder (order);
+    for (int i : order)
     {
         auto& state = osc[(size_t) i];
         if (! oscSplit[(size_t) i])
@@ -654,8 +850,6 @@ void Voice::render (float* outL, float* outR, int n, const VoiceContext& ctx)
         renderOscillator (i, busL, busR, n, computePitch (ctx), ctx, 2);
         patchStereo (-1);
     }
-    renderSub (busL, busR, n, pitch);
-    renderNoise (busL, busR, n);
 
     // Filters
     const bool series = vals[(size_t) P.filterRouting] > 0.5f;

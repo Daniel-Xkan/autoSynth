@@ -65,6 +65,9 @@ public:
     // Global distortion on the oversampled sum: nOs samples at the host rate * factor.
     void distortion (float* L, float* R, int nOs, int factor, const float* p, float fadeGain) noexcept;
 
+    // Multiband compressor gain (dB) per band at the last processed sample (tests, displays).
+    const std::array<float, 3>& multibandGainDb() const noexcept { return bandGainDb; }
+
 private:
     struct Fade
     {
@@ -110,8 +113,25 @@ private:
     // filter fx
     dsp::StereoMultiFilter fxFilter;
 
-    // compressor
+    // compressor (single band)
     float compEnv = 0.0f;
+    // multiband: Linkwitz-Riley 4th-order crossovers (two Butterworth biquads each). The low band
+    // also passes through the high crossover's all-pass (its LP + HP), so the bands sum flat.
+    struct Lr4
+    {
+        std::array<dsp::Biquad, 2> lp, hp;
+        void reset() noexcept { for (auto& b : lp) b.reset(); for (auto& b : hp) b.reset(); }
+        void split (float x, float& low, float& high) noexcept
+        {
+            low = lp[1].process (lp[0].process (x));
+            high = hp[1].process (hp[0].process (x));
+        }
+    };
+    void multibandCompressor (float* L, float* R, int n, const float* p, float wet) noexcept;
+    std::array<Lr4, 2> xoverLow, xoverHigh, lowAllpass;  // per channel
+    float xoverLowHz = -1.0f, xoverHighHz = -1.0f;
+    std::array<float, 3> bandEnv {};
+    std::array<float, 3> bandGainDb {};
 
     // chorus
     std::array<dsp::DelayLine, 2> chorusLines;
@@ -140,6 +160,9 @@ private:
     std::array<dsp::DelayLine, 4> diffusers;
     std::array<float, 4> diffuserLen {};
     std::array<float, kLines> fdnLen {};
+    float reverbModPhase = 0.0f;
+    std::array<std::array<dsp::Biquad, 2>, 2> reverbShelves;  // [channel][low, high]
+    std::array<float, 4> reverbShelfCache {};
 };
 
 } // namespace autosynth

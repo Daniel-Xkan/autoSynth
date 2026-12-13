@@ -60,6 +60,7 @@ private:
     IconButton prev, next, undo, redo;
     std::unique_ptr<juce::TextButton> save, theme, keys, a, b;
     std::unique_ptr<MasterBar> master;
+    std::unique_ptr<juce::FileChooser> tuningChooser;  // outlives the pop-over (which closes when the dialog opens)
     std::unique_ptr<MenuLabel> oversampling;
     std::array<int, 3> statWidths { 70, 80, 52 };
     int statGap = 20;

@@ -90,6 +90,8 @@ namespace choices
     const std::vector<std::string>& oscDestinations();
     const std::vector<std::string>& filterTypes();
     const std::vector<std::string>& lfoShapes();
+    const std::vector<std::string>& oscModSources();  // FM / RM source: Off, Osc 1-3, Sub, Noise
+    const std::vector<std::string>& syncSources();    // hard sync source: Off, Osc 1-3
     const std::vector<std::string>& syncDivisions();
     const std::vector<std::string>& modSources();
     const std::vector<std::string>& modDestinations();  // "none" + ids of modulatable params

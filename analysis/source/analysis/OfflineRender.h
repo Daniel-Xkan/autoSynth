@@ -30,6 +30,8 @@ struct RenderSettings
     double sampleRate = 48000.0;
     int blockSize = 512;
     double tempo = 120.0;       // for tempo-synced LFOs and delays
+    TuningData tuning;          // microtuning (empty = 12-tone equal temperament)
+    std::array<LfoShapeData, kNumLfos> lfoShapes {};  // drawn LFO shapes (invalid = default)
 
     // A single held note.
     static RenderSettings singleNote (int note, int velocity, double holdSeconds, double tailSeconds, double sampleRate = 48000.0);

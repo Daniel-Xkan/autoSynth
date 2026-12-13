@@ -71,6 +71,18 @@ public:
     // The table currently loaded into an oscillator, or nullptr.
     const WavetableData* getUserWavetable (int oscillator) const;
 
+    // Microtuning (message thread): the tuning's source text is kept (presets store it) and its
+    // note -> pitch table goes to the engine. Returns false (tuning unchanged) if it does not parse.
+    bool setTuning (const TuningData& t, juce::String* error = nullptr);
+    const TuningData& getTuning() const noexcept { return tuningData; }
+    // Loads a .scl, .kbm (adds a mapping to the current scale) or .tun file.
+    bool loadTuningFile (const juce::File& file, juce::String& error);
+
+    // Drawn LFO shapes (message thread): what lfoN_shape "Custom" plays. An invalid shape (no
+    // points) resets the LFO to the default shape.
+    void setLfoShape (int lfoIndex, const LfoShapeData& shape);
+    const LfoShapeData& getLfoShape (int lfoIndex) const noexcept { return lfoShapes[(size_t) juce::jlimit (0, kNumLfos - 1, lfoIndex)]; }
+
     // Plain value of a parameter by id (message thread / tests).
     float getParameterValue (const juce::String& id) const;
     void setParameterValue (const juce::String& id, float plainValue);
@@ -146,6 +158,8 @@ private:
     std::atomic<float> cpuLoad { 0.0f };
     double currentSampleRate = 44100.0;
     std::unique_ptr<ui::EditorSession> editorSession;
+    TuningData tuningData;
+    std::array<LfoShapeData, kNumLfos> lfoShapes {};
 
     juce::MidiKeyboardState keyboardState;
     juce::MidiBuffer keyboardMidi;  // scratch for merging; preallocated so processBlock never grows it

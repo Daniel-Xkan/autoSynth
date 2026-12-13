@@ -1,5 +1,6 @@
 #include "ui/MainPage.h"
 
+#include "dsp/LfoShapes.h"
 #include "dsp/MultiFilter.h"
 #include "dsp/Wavetable.h"
 #include "plugin/PluginProcessor.h"
@@ -7,6 +8,7 @@
 #include "ui/Format.h"
 #include "ui/LookAndFeel.h"
 #include "ui/OutputScope.h"
+#include "ui/wavetable/WavetablePanels.h"
 
 #include <complex>
 
@@ -273,9 +275,23 @@ class MainPage::OscPanel final : public SectionPanel
 {
 public:
     OscPanel (UiContext& c, const Section& s, int oscNumber)
-        : SectionPanel (c, s), wave (c, s.menuParam, find (s.prefix + "position"), s.enableParam, oscNumber - 1), osc (oscNumber)
+        : SectionPanel (c, s), wave (c, s.menuParam, find (s.prefix + "position"), s.enableParam, oscNumber - 1), osc (oscNumber),
+          modFirst (s.modFirst), rowTabs ([this]() -> const Theme& { return ctx.theme(); }, { "Unison", "Mod" }, 11.0f)
     {
         addAndMakeVisible (wave);
+        if (modFirst >= 0)
+        {
+            // Second row: the unison stack, or FM / RM / sync from the other oscillators.
+            rowTabs.setPadding (7);
+            rowTabs.setTitle ("Second row: unison or oscillator FM, RM and sync");
+            rowTabs.onChange = [this] (int i)
+            {
+                rowTabs.setSelected (i);
+                showMod = i == 1;
+                resized();
+            };
+            addAndMakeVisible (rowTabs);
+        }
         if (menu != nullptr)
         {
             // "User" reads as the imported table's name.
@@ -309,6 +325,25 @@ public:
         wave.setBounds (r.removeFromTop (86));
         r.removeFromTop (kGap);
         layoutGrid (r, 5, 6);
+        if (modFirst < 0)
+            return;
+        rowTabs.setBounds (titleArea.getX() + 52, titleArea.getY() - 2, rowTabs.idealWidth(), kHeader + 4);
+        // Row 1 stays; row 2 is the unison slots or the mod slots (laid out in the same place).
+        const int unisonFirst = modFirst - 5;
+        for (int i = unisonFirst; i < cells.size(); ++i)
+        {
+            const bool modCell = i >= modFirst;
+            cells[i]->setVisible (modCell == showMod);
+            if (modCell)
+                cells[i]->setBounds (cells[unisonFirst + (i - modFirst)]->getBounds());
+        }
+    }
+
+    // True while the second row shows FM, RM and sync (for tests and snapshots).
+    void showModRow (bool on)
+    {
+        if (modFirst >= 0)
+            rowTabs.onChange (on ? 1 : 0);
     }
 
     void refresh()
@@ -352,6 +387,9 @@ private:
 
     WavetableView wave;
     int osc;
+    int modFirst = -1;
+    bool showMod = false;
+    Segmented rowTabs;
     std::unique_ptr<juce::FileChooser> chooser;
 };
 
@@ -453,8 +491,10 @@ public:
         if (sources.empty())
             return;
         const auto& sec = sources[(size_t) selected];
-        const float sx = (float) graphArea.getWidth() / 300.0f, sy = (float) graphArea.getHeight() / 56.0f;
-        auto pt = [&] (float x, float y) { return juce::Point<float> (graphArea.getX() + x * sx, graphArea.getY() + y * sy); };
+        // LFOs keep a line above the graph for the shape editor's link.
+        const auto ga = sec.prefix.startsWith ("env") ? graphArea : graphArea.withTrimmedTop (18);
+        const float sx = (float) ga.getWidth() / 300.0f, sy = (float) ga.getHeight() / 56.0f;
+        auto pt = [&] (float x, float y) { return juce::Point<float> (ga.getX() + x * sx, ga.getY() + y * sy); };
         juce::Path p;
         bool pend = false;
         auto val = [&] (const juce::String& suffix, bool normalised) -> float
@@ -503,6 +543,10 @@ public:
             g.fillRect (juce::Rectangle<float> (pt (0, 28), pt (300, 29)));
             const int shape = (int) std::lround (val ("shape", false));
             const int mode = (int) std::lround (val ("mode", false));
+            const int lfoIndex = sec.prefix.substring (3).getIntValue() - 1;
+            const auto custom = ctx.proc.getLfoShape (lfoIndex).isValid() ? ctx.proc.getLfoShape (lfoIndex) : lfo::defaultCustom();
+            dsp::LfoState noise;  // Perlin / Lorenz preview: a fixed seed, two cycles
+            noise.reset (0.0f, 7u);
             const float start = val ("phase", false), delay = val ("delay", true) * 0.6f;
             juce::Random rnd (7);
             float held = 0.0f;
@@ -536,11 +580,14 @@ public:
                         y = held;
                         break;
                     case 6: y = std::sin (x * 9.0f) * 0.6f + std::sin (x * 23.0f + 1.0f) * 0.3f; break;
+                    case dsp::kLfoPerlin:
+                    case dsp::kLfoLorenz: y = noise.advance (shape, i == 0 ? 0.0f : 2.0f / 150.0f); break;
+                    case dsp::kLfoCustom: y = custom.curve.valueAt (ph); break;
                     default:
                     {
                         dsp::LfoState st;
                         st.phase = ph;
-                        y = st.value (shape);
+                        y = st.value (shape, dsp::LfoState::tableFor (shape));
                         break;
                     }
                 }
@@ -553,6 +600,41 @@ public:
         }
         g.setColour (pend ? t.red : t.ink);
         g.strokePath (p, juce::PathStrokeType (1.5f));
+
+        if (! sec.prefix.startsWith ("env"))
+        {
+            // The drawable shape editor opens from the graph.
+            const auto link = editLinkBounds();
+            const int lfoIndex = sec.prefix.substring (3).getIntValue() - 1;
+            const bool customOn = (int) std::lround (val ("shape", false)) == dsp::kLfoCustom;
+            const auto& drawn = ctx.proc.getLfoShape (lfoIndex);
+            const auto label = customOn ? "Edit " + (drawn.isValid() ? drawn.name : juce::String ("Custom")) : juce::String ("Draw shape");
+            const auto font = fonts::barlow (12.0f);
+            const float w = juce::jmin (link.getWidth(), textWidth (font, label));
+            g.setFont (font);
+            g.setColour (t.text2);
+            g.drawText (label, link, juce::Justification::centredRight, true);
+            g.fillRect (link.getRight() - w, link.getBottom() - 1.0f, w, 1.0f);
+        }
+    }
+
+    juce::Rectangle<float> editLinkBounds() const
+    {
+        return { (float) graphArea.getRight() - 160.0f, (float) graphArea.getY() - 3.0f, 160.0f, 16.0f };
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (sources.empty() || sources[(size_t) selected].prefix.startsWith ("env") || ! graphArea.contains (e.getPosition()))
+            return;
+        if (ctx.openLfoEditor)
+            ctx.openLfoEditor (sources[(size_t) selected].prefix.substring (3).getIntValue() - 1);
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const bool overGraph = ! sources.empty() && ! sources[(size_t) selected].prefix.startsWith ("env") && graphArea.contains (e.getPosition());
+        setMouseCursor (overGraph ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
     }
 
     void refresh()
@@ -716,8 +798,30 @@ public:
         nameArea = knobs.removeFromLeft (70);
         // One row while it fits, then further rows below (an effect with many settings, e.g. the EQ).
         const int perRow = juce::jmax (1, knobs.getWidth() / 64);
-        for (int i = 0; i < cells.size(); ++i)
-            cells[i]->setBounds (knobs.getX() + (i % perRow) * 64, knobs.getY() + (i / perRow) * (Knob::cellHeight + 6), 64, Knob::cellHeight);
+        visibleMask = visibility();
+        for (int i = 0, k = 0; i < cells.size(); ++i)
+        {
+            const bool show = (visibleMask >> i & 1u) != 0;
+            cells[i]->setVisible (show);
+            if (! show)
+                continue;
+            cells[i]->setBounds (knobs.getX() + (k % perRow) * 64, knobs.getY() + (k / perRow) * (Knob::cellHeight + 6), 64, Knob::cellHeight);
+            ++k;
+        }
+    }
+
+    // Which of the selected effect's settings apply now (bit i = slot i), e.g. the compressor's
+    // band settings only in Multiband mode.
+    uint64_t visibility() const
+    {
+        uint64_t mask = 0;
+        if (effects.empty())
+            return mask;
+        const auto& slots = effects[(size_t) selected].slots;
+        for (size_t i = 0; i < slots.size() && i < 64; ++i)
+            if (slots[i].showWhen < 0 || (int) std::lround (ctx.view.shown (slots[i].showWhen)) == slots[i].showWhenValue)
+                mask |= uint64_t (1) << i;
+        return mask;
     }
 
     juce::String modLinkText() const
@@ -842,7 +946,7 @@ public:
             chainOrder = order;
             resized();
         }
-        if (scope.isVisible() != ctx.proc.isScopeEnabled())
+        if (scope.isVisible() != ctx.proc.isScopeEnabled() || visibility() != visibleMask)
             resized();
         for (auto* c : cells)
             c->update();
@@ -949,6 +1053,7 @@ public:
     juce::OwnedArray<SlotCell> cells;
     OutputScope scope;
     std::vector<int> chainOrder;
+    uint64_t visibleMask = 0;
     int selected = 0, moreCount = 0, dropX = -1;
     juce::Rectangle<int> labelArea, tabsArea, nameArea, bottomArea;
 };
@@ -972,6 +1077,12 @@ MainPage::MainPage (UiContext& c) : ctx (c), layout (buildMainLayout())
 MainPage::~MainPage() = default;
 
 void MainPage::selectSource (int i) { mod->select (i); }
+
+void MainPage::showOscModRow (int oscillator, bool on)
+{
+    if (oscillator >= 0 && oscillator < oscs.size())
+        oscs[oscillator]->showModRow (on);
+}
 
 void MainPage::selectEffect (int i)
 {

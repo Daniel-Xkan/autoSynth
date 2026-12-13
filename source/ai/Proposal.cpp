@@ -52,6 +52,16 @@ std::vector<float> ProcessorPatchTarget::getValues() const
     return proc.getCurrentPreset().values;
 }
 
+TuningData ProcessorPatchTarget::getTuning() const { return proc.getTuning(); }
+
+std::array<LfoShapeData, kNumLfos> ProcessorPatchTarget::getLfoShapes() const
+{
+    std::array<LfoShapeData, kNumLfos> s {};
+    for (int k = 0; k < kNumLfos; ++k)
+        s[(size_t) k] = proc.getLfoShape (k);
+    return s;
+}
+
 std::array<WavetableData, kNumOscillators> ProcessorPatchTarget::getUserWavetables() const
 {
     std::array<WavetableData, kNumOscillators> tables {};

@@ -10,11 +10,12 @@ namespace autosynth::ui
 
 //==============================================================================
 // Voice settings pop-over (from "Voices" / "Glide" in the header): voice mode, polyphony,
-// priority and the glide settings, as the same cells as the main page.
+// priority and the glide settings, as the same cells as the main page; below them the tuning
+// (an underlined menu: equal temperament, the built-in tunings, load .scl / .tun / .kbm).
 class VoiceSettings final : public juce::Component, private juce::Timer
 {
 public:
-    explicit VoiceSettings (UiContext& c) : ctx (c)
+    VoiceSettings (UiContext& c, std::function<void (bool kbm)> loadFile) : ctx (c), loadTuningFile (std::move (loadFile))
     {
         const std::pair<const char*, const char*> labels[] = { { "voice_mode", "Mode" },         { "polyphony", "Voices" },
                                                                { "voice_priority", "Priority" }, { "glide_time", "Glide" },
@@ -31,8 +32,56 @@ public:
                     slot.label = label;
             addAndMakeVisible (cells.add (new SlotCell (ctx, slot)));
         }
-        setSize (2 * kPad + juce::jmax (1, cells.size()) * Knob::cellWidth, kPad + 14 + 10 + Knob::cellHeight + kPad);
+        setSize (2 * kPad + juce::jmax (1, cells.size()) * Knob::cellWidth, kPad + 14 + 10 + Knob::cellHeight + kTuningRow + kPad);
         startTimerHz (15);
+    }
+
+    static juce::String tuningText (const TuningData& t) { return t.isStandard() ? juce::String ("Equal temperament (12-TET)") : t.name; }
+
+    juce::Rectangle<int> tuningArea() const
+    {
+        const auto f = fonts::barlow (13.0f);
+        const int y = kPad + 24 + Knob::cellHeight + 14;
+        return { kPad + 72, y, (int) std::ceil (textWidth (f, tuningText (ctx.proc.getTuning()))) + 2, 18 };
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! tuningArea().contains (e.getPosition()))
+            return;
+        juce::PopupMenu m;
+        const auto& now = ctx.proc.getTuning();
+        m.addItem (1, "Equal temperament (12-TET)", true, now.isStandard());
+        m.addSeparator();
+        const auto& builtIns = tuning::builtIns();
+        for (size_t i = 0; i < builtIns.size(); ++i)
+            m.addItem (100 + (int) i, builtIns[i].name, true, now.name == builtIns[i].name && now.scl == builtIns[i].scl);
+        m.addSeparator();
+        m.addItem (2, "Load .scl or .tun file...");
+        m.addItem (3, "Load .kbm keyboard mapping...", now.scl.isNotEmpty());
+        juce::Component::SafePointer<VoiceSettings> safe (this);
+        auto& proc = ctx.proc;
+        auto load = loadTuningFile;
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withTargetScreenArea (localAreaToGlobal (tuningArea())),
+                         [safe, &proc, load] (int r)
+                         {
+                             if (r == 1)
+                                 proc.setTuning ({});
+                             else if (r >= 100 && r - 100 < (int) tuning::builtIns().size())
+                             {
+                                 const auto& b = tuning::builtIns()[(size_t) (r - 100)];
+                                 proc.setTuning ({ b.name, b.scl, {}, {} });
+                             }
+                             else if ((r == 2 || r == 3) && load)
+                                 load (r == 3);
+                             if (safe != nullptr)
+                                 safe->repaint();
+                         });
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (tuningArea().contains (e.getPosition()) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
     }
 
     void resized() override
@@ -47,6 +96,23 @@ public:
         g.setColour (ctx.theme().ink);
         g.drawRect (getLocalBounds(), 1);
         drawSectionLabel (g, ctx.theme(), "VOICES AND GLIDE", juce::Rectangle<float> ((float) kPad, (float) kPad, 200.0f, 14.0f));
+
+        // Tuning row: a rule, the label and the underlined tuning name.
+        const auto& t = ctx.theme();
+        const int ruleY = kPad + 24 + Knob::cellHeight + 4;
+        g.setColour (t.rule);
+        g.fillRect (kPad, ruleY, getWidth() - 2 * kPad, 1);
+        const auto area = tuningArea();
+        drawSectionLabel (g, t, "TUNING", juce::Rectangle<float> ((float) kPad, (float) area.getY() + 2.0f, 70.0f, 14.0f));
+        const auto f = fonts::barlow (13.0f);
+        const auto text = tuningText (ctx.proc.getTuning());
+        g.setFont (f);
+        g.setColour (t.ink);
+        g.drawText (text, area, juce::Justification::centredLeft, false);
+        g.fillRect ((float) area.getX(), (float) area.getBottom() - 1.0f, textWidth (f, text), 1.0f);
+        g.setColour (t.muted);
+        g.drawText (".scl + .kbm or .tun; saved in the preset", area.getRight() + 12, area.getY(), getWidth() - kPad - area.getRight() - 12,
+                    area.getHeight(), juce::Justification::centredRight, true);
     }
 
 private:
@@ -56,8 +122,9 @@ private:
             c->update();
     }
 
-    static constexpr int kPad = 16;
+    static constexpr int kPad = 16, kTuningRow = 40;
     UiContext& ctx;
+    std::function<void (bool kbm)> loadTuningFile;
     juce::OwnedArray<SlotCell> cells;
 };
 
@@ -403,7 +470,20 @@ juce::Rectangle<int> Header::voiceArea() const
 
 std::unique_ptr<juce::Component> Header::makeVoiceSettings()
 {
-    return std::make_unique<VoiceSettings> (ctx);
+    return std::make_unique<VoiceSettings> (ctx, [this] (bool kbm)
+    {
+        tuningChooser = std::make_unique<juce::FileChooser> (kbm ? "Load a keyboard mapping (.kbm)" : "Load a tuning (.scl or .tun)", juce::File(),
+                                                             kbm ? "*.kbm" : "*.scl;*.tun");
+        tuningChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                    [this] (const juce::FileChooser& fc)
+                                    {
+                                        if (fc.getResult() == juce::File())
+                                            return;
+                                        juce::String error;
+                                        if (! ctx.proc.loadTuningFile (fc.getResult(), error))
+                                            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Tuning not loaded", error);
+                                    });
+    });
 }
 
 juce::CallOutBox* Header::openVoiceSettings()
@@ -429,7 +509,7 @@ void Header::mouseMove (const juce::MouseEvent& e)
     const bool overPreset = presetArea.contains (e.getPosition());
     const bool overVoices = voiceArea().contains (e.getPosition());
     setMouseCursor (overPreset || overVoices ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
-    setTooltip (overPreset ? "Open the preset browser" : (overVoices ? "Voice mode, priority and glide settings" : ""));
+    setTooltip (overPreset ? "Open the preset browser" : (overVoices ? "Voice mode, priority, glide and tuning" : ""));
 }
 
 void Header::update()

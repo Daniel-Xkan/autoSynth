@@ -17,7 +17,16 @@
 // "step" or "spectral") come from the wavetable editor; older presets without them still load.
 // Only oscillators with an imported table are listed; loading a preset without a table for
 // an oscillator clears that oscillator's table.
+//
+// A microtuning (see dsp/Tuning.h) is stored as its source text, so it reloads exactly:
+//   "tuning": { "name": "Just Intonation", "scl": "<.scl text>", "kbm": "<.kbm text, optional>" }
+//   or "tuning": { "name": "...", "tun": "<.tun text>" }
+// Absent = standard 12-tone equal temperament.
+// Drawn LFO shapes (what lfoN_shape "Custom" plays; see dsp/LfoShapes.h), only LFOs with one:
+//   "lfo_shapes": { "lfo1": { "name": "Wobble", "points": [[0, 0], [0.25, 1], ...], "bends": [0, ...] } }
 
+#include "dsp/LfoShapes.h"
+#include "dsp/Tuning.h"
 #include "dsp/UserWavetable.h"
 #include "params/ParamSpec.h"
 
@@ -34,6 +43,8 @@ struct Preset
     juce::String name;
     std::vector<float> values;  // plain values, indexed like parameterList()
     std::array<WavetableData, kNumOscillators> wavetables {};  // imported tables (invalid = none)
+    TuningData tuning;                                          // empty = 12-tone equal temperament
+    std::array<LfoShapeData, kNumLfos> lfoShapes {};            // drawn shapes (invalid = none drawn)
 };
 
 struct LoadReport
@@ -44,6 +55,8 @@ struct LoadReport
     juce::StringArray missingIds;  // in the parameter list, not in the file (set to default)
     juce::StringArray invalidIds;  // present but unreadable (set to default)
     juce::StringArray invalidWavetables;  // user wavetable entries that could not be decoded (ignored)
+    juce::String invalidTuning;           // why the stored tuning was ignored (empty = fine)
+    juce::StringArray invalidLfoShapes;   // drawn LFO shapes that could not be read (ignored)
 };
 
 // Default value for every parameter.

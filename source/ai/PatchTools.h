@@ -56,6 +56,13 @@ struct UserTableInfo
 };
 using UserTables = std::array<UserTableInfo, kNumOscillators>;
 
+// The tuning and drawn LFO shapes as the model sees them: names only.
+struct PatchExtras
+{
+    juce::String tuningName;                            // empty = standard 12-tone equal temperament
+    std::array<juce::String, kNumLfos> customShapeNames;  // name of each LFO's drawn ("Custom") shape
+};
+
 // Plain value -> JSON (choice label, bool, int or rounded float).
 juce::var valueToJson (const ParamSpec& spec, float plain);
 // Plain value -> short human text with unit, e.g. "800 Hz", "Low-pass 24", "on".
@@ -81,6 +88,7 @@ public:
     const std::vector<float>& patch() const noexcept { return values; }
     // The oscillators' own tables: listed by get_patch, selectable by name in load_wavetable.
     void setUserTables (const UserTables& t) { userTables = t; }
+    void setExtras (const PatchExtras& e) { extras = e; }
     void setPatch (std::vector<float> v) { values = std::move (v); }
 
     // Individual tools (also used directly by tests).
@@ -101,6 +109,7 @@ private:
 
     std::vector<float> values;
     UserTables userTables {};
+    PatchExtras extras;
     const PresetLibrary* presets;
     const std::vector<ParamSpec>& specs = parameterList();
 };
