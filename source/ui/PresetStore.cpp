@@ -173,6 +173,7 @@ PresetInfo PresetStore::parse (const juce::String& json, PresetSource defaultSou
         for (const auto& c : *arr)
             info.character.add (c.toString().toLowerCase());
     info.description = meta.getProperty ("description", {}).toString();
+    info.author = meta.getProperty ("author", {}).toString().trim();
     info.descriptionByClaude = meta.getProperty ("description_by", {}).toString() == "claude";
     const auto src = meta.getProperty ("source", {}).toString();
     if (src == "claude")
@@ -180,6 +181,8 @@ PresetInfo PresetStore::parse (const juce::String& json, PresetSource defaultSou
     else if (src == "user")
         info.source = PresetSource::User;
 
+    if (info.author.isEmpty() && info.source == PresetSource::Claude)
+        info.author = "Claude";
     if (info.type.isEmpty())
         info.type = inferType (info.name, info.values);
     if (info.character.isEmpty())
@@ -203,6 +206,8 @@ void PresetStore::rescan()
             const char* data = BinaryData::getNamedResource (BinaryData::namedResourceList[i], size);
             auto info = parse (juce::String::fromUTF8 (data, size), PresetSource::Factory);
             info.source = PresetSource::Factory;
+            if (info.author.isEmpty())
+                info.author = "autoSynth";
             if (info.values.size() == parameterList().size())
                 presets.push_back (std::move (info));
         }
@@ -216,6 +221,43 @@ void PresetStore::rescan()
     }
     std::stable_sort (presets.begin(), presets.end(),
                       [] (const PresetInfo& a, const PresetInfo& b) { return a.name.compareNatural (b.name) < 0; });
+    loadFavourites();
+}
+
+void PresetStore::loadFavourites()
+{
+    favourites.clear();
+    juce::StringArray lines;
+    lines.addLines (favouritesFile().loadFileAsString());
+    for (const auto& l : lines)
+        if (l.trim().isNotEmpty())
+            favourites.insert (l.trim());
+    for (auto& p : presets)
+        p.favourite = favourites.count (p.name) > 0;
+}
+
+void PresetStore::setFavourite (const juce::String& name, bool on)
+{
+    if (on)
+        favourites.insert (name);
+    else
+        favourites.erase (name);
+    for (auto& p : presets)
+        if (p.name == name)
+            p.favourite = on;
+    juce::StringArray lines;
+    for (const auto& f : favourites)
+        lines.add (f);
+    userDir.createDirectory();
+    favouritesFile().replaceWithText (lines.joinIntoString ("\n") + "\n");
+}
+
+int PresetStore::numFavourites() const
+{
+    int n = 0;
+    for (const auto& p : presets)
+        n += p.favourite ? 1 : 0;
+    return n;
 }
 
 int PresetStore::indexOf (const juce::String& name) const
@@ -239,6 +281,8 @@ std::vector<int> PresetStore::filter (const Filter& f) const
             continue;
         if (! f.sources.empty() && f.sources.count (sourceLabel (p.source)) == 0)
             continue;
+        if (f.favouritesOnly && ! p.favourite)
+            continue;
         if (! f.characters.empty())
         {
             bool any = false;
@@ -248,7 +292,7 @@ std::vector<int> PresetStore::filter (const Filter& f) const
                 continue;
         }
         // Every word must appear somewhere; a word may also match a stem ("evolving" ~ "evolve").
-        const auto hay = (p.name + " " + p.description + " " + p.type + " " + p.character.joinIntoString (" ")).toLowerCase();
+        const auto hay = (p.name + " " + p.description + " " + p.type + " " + p.character.joinIntoString (" ") + " " + p.author).toLowerCase();
         bool all = true;
         for (const auto& w : words)
             all = all && (hay.contains (w) || (w.length() > 4 && hay.contains (w.dropLastCharacters (3))));
@@ -292,7 +336,7 @@ std::vector<std::pair<juce::String, int>> PresetStore::facet (Facet f, size_t ma
 }
 
 int PresetStore::save (const juce::String& name, const std::vector<float>& values, PresetSource source, const juce::String& description,
-                       juce::String& error)
+                       juce::String& error, const juce::String& author)
 {
     const auto clean = juce::File::createLegalFileName (name.trim());
     if (clean.isEmpty())
@@ -304,6 +348,9 @@ int PresetStore::save (const juce::String& name, const std::vector<float>& value
     auto* meta = new juce::DynamicObject();
     meta->setProperty ("type", inferType (name, values));
     meta->setProperty ("source", source == PresetSource::Claude ? "claude" : "user");
+    if (const auto who = author.trim().isNotEmpty() ? author.trim() : (source == PresetSource::Claude ? juce::String ("Claude") : juce::String());
+        who.isNotEmpty())
+        meta->setProperty ("author", who);
     if (description.isNotEmpty())
     {
         meta->setProperty ("description", description);

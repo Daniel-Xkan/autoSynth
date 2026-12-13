@@ -2,6 +2,7 @@
 
 #include "ui/Format.h"
 
+#include <algorithm>
 #include <map>
 
 namespace autosynth::ui
@@ -83,7 +84,7 @@ std::set<int> MainLayout::placed() const
     std::set<int> s;
     auto addSection = [&] (const Section& sec)
     {
-        for (int p : { sec.enableParam, sec.menuParam })
+        for (int p : { sec.enableParam, sec.menuParam, sec.orderParam })
             if (p >= 0)
                 s.insert (p);
         for (const auto& slot : sec.slots)
@@ -146,6 +147,11 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
         s.menuParam = find (f + "type");
         add (s.slots, find, specs, f + "cutoff", "Cutoff");
         add (s.slots, find, specs, f + "resonance", "Reso");
+        // Blend (LP -> BP -> HP); the Notch Spread type shows its spread in the same place.
+        add (s.slots, find, specs, f + "blend", "Blend", f + "spread", f + "type");
+        if (! s.slots.empty() && s.slots.back().altWhen >= 0)
+            s.slots.back().altWhenValue = (int) std::distance (choices::filterTypes().begin(),
+                                                               std::find (choices::filterTypes().begin(), choices::filterTypes().end(), "Notch Spread"));
         add (s.slots, find, specs, f + "drive", "Drive");
         add (s.slots, find, specs, f + "keytrack", "Key");
         add (s.slots, find, specs, f + "mix", "Mix");
@@ -195,18 +201,19 @@ MainLayout buildMainLayout (const std::vector<ParamSpec>& specs)
     // Labels that would not fit under a knob.
     static const std::map<std::string, const char*> shortLabels { { "eq_low_resonance", "Low Reso" }, { "eq_high_resonance", "High Reso" },
                                                                   { "dist_filter_cutoff", "Filter Freq" }, { "dist_filter_resonance", "Filter Reso" },
-                                                                  { "dist_filter_type", "Filter Type" } };
+                                                                  { "dist_filter_type", "Filter Type" }, { "flanger_stereo_phase", "Stereo" },
+                                                                  { "filterfx_resonance", "Reso" } };
     // Effects: every parameter with the prefix gets a slot (new effect parameters appear automatically).
-    const std::pair<const char*, const char*> fx[] = { { "Distortion", "dist_" }, { "Chorus", "chorus_" }, { "Phaser", "phaser_" },
-                                                       { "Delay", "delay_" },     { "Reverb", "reverb_" }, { "EQ", "eq_" },
-                                                       { "Compressor", "comp_" } };
-    for (const auto& [title, prefix] : fx)
+    for (const auto& info : choices::effects())
     {
         Section s;
-        s.title = title;
-        s.prefix = prefix;
+        s.title = info.name;
+        s.prefix = info.id + "_";
         s.enableParam = find (s.prefix + "enable");
-        const int syncP = find (s.prefix + "sync"), timeP = find (s.prefix + "time"), divP = find (s.prefix + "division");
+        s.orderParam = find ("fxorder_" + info.id);
+        // Delay time / flanger rate show the sync division while sync is on.
+        const int syncP = find (s.prefix + "sync"), divP = find (s.prefix + "division");
+        const int timeP = find (s.prefix + "time") >= 0 ? find (s.prefix + "time") : find (s.prefix + "rate");
         for (size_t i = 0; i < specs.size(); ++i)
         {
             const juce::String id (specs[i].id);

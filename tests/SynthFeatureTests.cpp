@@ -1115,7 +1115,8 @@ TEST_CASE ("AI tools: add_modulation takes scaled_by, curve and bipolar; 64 slot
     CHECK (! prompt.contains ("mod64_curve:"));
     CHECK (prompt.contains ("env1_hold: "));
     CHECK (prompt.contains ("voice_priority: Newest|Oldest|Highest|Lowest|Round Robin"));
-    CHECK (prompt.contains ("osc2_unison_stack: options as osc1_unison_stack"));
+    CHECK (prompt.contains ("osc2_*: same parameters as Oscillator 1"));
+    CHECK (prompt.contains ("filterfx_type: options as filter1_type"));
 }
 
 TEST_CASE ("mod routes edit Scaled by, Curve and Bipolar", "[ui][mod]")

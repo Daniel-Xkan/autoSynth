@@ -203,7 +203,10 @@ void EditorRoot::changeListenerCallback (juce::ChangeBroadcaster*)
 
 void EditorRoot::timerCallback()
 {
-    refresh (false);
+    // Parameters moved by learned MIDI controllers: tell the host and the attachments.
+    ctx.proc.flushMidiLearnUpdates();
+    refresh (lastLearnTarget != ctx.proc.getMidiLearnTarget());
+    lastLearnTarget = ctx.proc.getMidiLearnTarget();
 
     // The host may restore a state that shows or hides the keyboard.
     if (ctx.proc.isKeyboardShown() != keysShown())
@@ -239,17 +242,19 @@ void EditorRoot::askToSave()
     auto* w = new juce::AlertWindow ("Save preset", "Saved to your presets folder.", juce::MessageBoxIconType::NoIcon, this);
     const auto suggested = ctx.proc.presetName == "Init" ? juce::String ("New Patch") : ctx.proc.presetName;
     w->addTextEditor ("name", suggested, "Name");
+    w->addTextEditor ("author", ctx.session.suggestedAuthor(), "Author");
     w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-    if (auto* e = w->getTextEditor ("name"))
-        e->setFont (fonts::barlow (15.0f));
+    for (auto* id : { "name", "author" })
+        if (auto* e = w->getTextEditor (id))
+            e->setFont (fonts::barlow (15.0f));
     juce::Component::SafePointer<EditorRoot> safe (this);
     w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int result)
     {
         if (safe == nullptr || result != 1)
             return;
         juce::String error;
-        if (safe->ctx.session.saveCurrent (w->getTextEditorContents ("name"), error) < 0)
+        if (safe->ctx.session.saveCurrent (w->getTextEditorContents ("name"), error, w->getTextEditorContents ("author")) < 0)
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Not saved", error);
         safe->refresh (true);
     }), true);

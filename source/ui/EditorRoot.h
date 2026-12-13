@@ -81,6 +81,7 @@ private:
     Overlay current = Overlay::None;
     int wavetableOsc = 0;
     int cpuTick = 0;
+    int lastLearnTarget = -1;
 };
 
 } // namespace autosynth::ui

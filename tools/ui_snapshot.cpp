@@ -183,7 +183,7 @@ int main (int argc, char** argv)
             ok = write (root, outDir.getChildFile (prefix + name + ".png"), scale) && ok;
         };
 
-        root.main().selectEffect (4);  // Reverb, as in the mockup
+        root.main().selectEffect (8);  // Reverb, as in the mockup
         snap ("main");
 
         // The on-screen keyboard (the standalone's default), with a chord held.
@@ -273,7 +273,7 @@ int main (int argc, char** argv)
         setChoice ("eq_mid_mode", "Notch");
         set ("eq_high_gain", 4.0f);
         root.main().selectSource (1);
-        root.main().selectEffect (5);  // EQ
+        root.main().selectEffect (6);  // EQ
         snap ("main-synth-features");
 
         setChoice ("lfo1_mode", "One-shot");
@@ -326,8 +326,83 @@ int main (int argc, char** argv)
             ok = write (*ed, outDir.getChildFile (prefix + "voice-settings.png"), scale) && ok;
             ed->removeChildComponent (content.get());
         }
+        // Batch 2: Blend and Notch Spread filters, the flanger, a reordered chain (Reverb first,
+        // Flanger before the Distortion), the output scope and spectrum, MIDI learn on a knob;
+        // then Filter FX; then the preset browser with favourites and authors.
+        proc.applyPreset ({ "Init", preset::defaultValues() });
+        setChoice ("filter1_type", "Blend 24");
+        set ("filter1_blend", 0.35f);
+        set ("filter1_cutoff", 1200.0f);
+        set ("filter1_resonance", 0.45f);
+        set ("filter2_enable", 1.0f);
+        setChoice ("filter2_type", "Notch Spread");
+        set ("filter2_cutoff", 1500.0f);
+        set ("filter2_spread", 1.2f);
+        set ("osc1_position", 0.4f);
+        set ("flanger_enable", 1.0f);
+        set ("reverb_enable", 1.0f);
+        set ("dist_enable", 1.0f);
+        set ("fxorder_reverb", 1.0f);
+        set ("fxorder_flanger", 2.0f);
+        set ("fxorder_dist", 3.0f);
+        set ("fxorder_comp", 4.0f);
+        set ("fxorder_chorus", 5.0f);
+        proc.setScopeEnabled (true);
+        {
+            // Play a note through the processor so the scope has something to draw.
+            juce::AudioBuffer<float> audio (2, 256);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100), 0);
+            for (int b = 0; b < 120; ++b)
+            {
+                proc.processBlock (audio, midi);
+                midi.clear();
+                if (b % 30 == 29)
+                    pump ([] { return false; }, 40);  // the scope pulls at 30 fps
+            }
+        }
+        proc.startMidiLearn (findParamIndex ("filter2_cutoff"));
         root.main().selectSource (0);
-        root.main().selectEffect (4);
+        root.main().selectEffect (3);  // Flanger
+        snap ("main-batch2");
+        proc.cancelMidiLearn();
+
+        set ("filterfx_enable", 1.0f);
+        setChoice ("filterfx_type", "Blend 12");
+        set ("filterfx_blend", 0.6f);
+        root.main().selectEffect (5);  // Filter FX
+        snap ("main-filterfx");
+        proc.setScopeEnabled (false);
+
+        {
+            // Favourites and authors. The browser reads the user's preset folder: mark two factory
+            // presets for the picture and restore the favourites file afterwards.
+            auto& store = session.presets();
+            const auto favFile = ui::PresetStore::defaultUserDir().getChildFile ("favourites.txt");
+            const bool hadFile = favFile.existsAsFile();
+            const auto before = favFile.loadFileAsString();
+            std::vector<juce::String> marked;
+            for (const auto& p : store.all())
+                if (marked.size() < 2 && ! p.favourite)
+                    marked.push_back (p.name);
+            for (const auto& n : marked)
+                store.setFavourite (n, true);
+            proc.presetName = marked.empty() ? juce::String ("Init") : marked.front();
+            root.show (ui::EditorRoot::Overlay::Presets);
+            pump ([] { return false; }, 2500);
+            snap ("preset-browser-favourites");
+            root.show (ui::EditorRoot::Overlay::None);
+            for (const auto& n : marked)
+                store.setFavourite (n, false);
+            if (hadFile)
+                favFile.replaceWithText (before);
+            else
+                favFile.deleteFile();
+            store.rescan();
+        }
+
+        root.main().selectSource (0);
+        root.main().selectEffect (8);
         proc.applyPreset ({ "Init", preset::defaultValues() });
         snap ("main");
         // The wavetable editor (docs/design/wavetable-editor): a 64-frame table that turns from a
