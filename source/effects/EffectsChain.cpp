@@ -92,7 +92,7 @@ void EffectsChain::distortion (float* L, float* R, int nOs, int factor, const fl
         distFactor = factor;
         dist.setSampleRate (sr * (float) factor, factor);
     }
-    dist.process (L, R, nOs, (int) p[P.distType], p[P.distDrive], p[P.distTone], fadeGain * clamp01 (p[P.distMix]));
+    dist.process (L, R, nOs, distortionSettings (p, P, fadeGain * clamp01 (p[P.distMix])));
 }
 
 void EffectsChain::compressor (float* L, float* R, int n, const float* p, float wet) noexcept
@@ -183,16 +183,26 @@ void EffectsChain::phaser (float* L, float* R, int n, const float* p, float wet)
 
 void EffectsChain::eq (float* L, float* R, int n, const float* p, float wet) noexcept
 {
-    const float vals[7] = { p[P.eqLowFreq], p[P.eqLowGain], p[P.eqMidFreq], p[P.eqMidGain],
-                            p[P.eqMidQ], p[P.eqHighFreq], p[P.eqHighGain] };
+    const float vals[12] = { p[P.eqLowFreq], p[P.eqLowGain], p[P.eqMidFreq], p[P.eqMidGain], p[P.eqMidQ], p[P.eqHighFreq],
+                             p[P.eqHighGain], p[P.eqLowMode], p[P.eqMidMode], p[P.eqHighMode], p[P.eqLowResonance], p[P.eqHighResonance] };
     if (! std::equal (std::begin (vals), std::end (vals), eqCache.begin()))
     {
         std::copy (std::begin (vals), std::end (vals), eqCache.begin());
+        const float lowQ = eqResonanceQ (vals[10]), highQ = eqResonanceQ (vals[11]);
         for (auto& ch : eqBands)
         {
-            ch[0].lowShelf (sr, vals[0], vals[1]);
-            ch[1].peak (sr, vals[2], vals[3], vals[4]);
-            ch[2].highShelf (sr, vals[5], vals[6]);
+            if (vals[7] > 0.5f)
+                ch[0].highPass (sr, vals[0], lowQ);
+            else
+                ch[0].lowShelf (sr, vals[0], vals[1], lowQ);
+            if (vals[8] > 0.5f)
+                ch[1].notch (sr, vals[2], vals[4]);
+            else
+                ch[1].peak (sr, vals[2], vals[3], vals[4]);
+            if (vals[9] > 0.5f)
+                ch[2].lowPass (sr, vals[5], highQ);
+            else
+                ch[2].highShelf (sr, vals[5], vals[6], highQ);
         }
     }
     float* bufs[2] = { L, R };

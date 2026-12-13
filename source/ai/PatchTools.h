@@ -82,7 +82,7 @@ public:
 private:
     struct SlotIds
     {
-        int source, destination, amount;
+        int source, destination, amount, scaleSource, curve, bipolar;
     };
     static SlotIds slot (int index);  // 0-based
     bool setChecked (int paramIndex, const juce::var& v, juce::var& applied, juce::StringArray& adjustments, juce::String& error);

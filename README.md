@@ -183,16 +183,16 @@ before base64 (a full 256-frame table is about 2.8 MB of JSON).
 
 | Section | What it does |
 |---------|--------------|
-| Oscillators 1–3 | Wavetable oscillators with 8 built-in tables generated in code (Basic Shapes, Pulse Width, Harmonic Sweep, Vocal Formants, Hard Sync, FM Bells, Organ Drawbars, Digital Steps), 32 frames each, band-limited with 11 FFT mip levels, plus "User": a table imported from a file into that oscillator (1–256 frames, same mip levels). Wavetable position (morph), warp modes (Bend, Squeeze, Sync, Mirror, Quantize, FM), octave/semitone/fine, level, pan, start phase and phase randomness, and a destination (Filter 1, Filter 2, both, or direct out). |
-| Unison | Up to 16 voices per oscillator with detune, stereo spread and centre/side blend (power-normalised). |
+| Oscillators 1–3 | Wavetable oscillators with 8 built-in tables generated in code (Basic Shapes, Pulse Width, Harmonic Sweep, Vocal Formants, Hard Sync, FM Bells, Organ Drawbars, Digital Steps), 32 frames each, band-limited with 11 FFT mip levels, plus "User": a table imported from a file into that oscillator (1–256 frames, same mip levels). Wavetable position (morph), warp modes (Bend, Squeeze, Sync, Mirror, Quantize, FM, Formant, Pulse), octave/semitone/fine, level, pan, start phase and phase randomness, and a destination (Filter 1, Filter 2, both, or direct out). |
+| Unison | Up to 16 voices per oscillator with detune, stereo spread and centre/side blend (power-normalised). Stack styles (Normal, Octave, Two Octaves, Power Chord, Power Chord x2, Major/Minor Chord, Harmonics, Odd Harmonics, Centre Down 1/2 Oct) put the voices on intervals; detune power bunches the detune near the centre or pushes it to the outer voices; frame spread spreads the voices' wavetable positions. |
 | Sub / Noise | Sub oscillator (sine, triangle, square, saw; −3..0 octaves, polyBLEP) and white/pink noise, each routable like the oscillators. |
 | Filters 1–2 | Low-pass, high-pass, band-pass (12/24 dB), notch, comb (+/−), formant (A-E-I-O-U morph). Cutoff, resonance, drive, key tracking, mix. Parallel or series routing. Per-voice, stereo. |
-| Envelopes 1–4 | ADSR with curve; Envelope 1 is the amplitude envelope. |
-| LFOs 1–4 | Sine, triangle, saw up/down, square, sample & hold, smooth random; Hz or tempo-synced; free-running or retriggered; start phase; fade-in. |
-| Mod matrix | 16 slots of source → destination × amount. Sources: Env 1–4, LFO 1–4, velocity, note, mod wheel, pitch bend, aftertouch, per-note random, Macro 1–4. Destinations: every parameter marked `modulatable` (121 of them). Amount adds `source × amount` to the destination's normalised knob position. |
+| Envelopes 1–4 | DAHDSR (delay, attack, hold, decay, sustain, release) with an overall curve plus separate attack, decay and release curves; Envelope 1 is the amplitude envelope. |
+| LFOs 1–4 | Sine, triangle, saw up/down, square, sample & hold, smooth random; Hz or tempo-synced; trigger modes Free, Retrigger, One-shot (one cycle, then holds), Sustain (one cycle, holds while the key is down, finishes on release) and Loop (loops after the first cycle from the start phase); delay before start; smoothing; start phase; fade-in. |
+| Mod matrix | 64 slots of source → destination × amount. Sources: Env 1–4, LFO 1–4, velocity, note, mod wheel, pitch bend, aftertouch, per-note random, Macro 1–4, note in octave, stereo (+1 left, −1 right), slide (CC74, MPE-style), lift (release velocity). Destinations: every parameter marked `modulatable` (159 of them). Each slot can be scaled by a second source, shaped by a power curve and made bipolar; the result adds to the destination's normalised knob position. |
 | Oversampling | Voices (oscillators, sub, noise, filters) and the distortion run at 1x, 2x or 4x the host rate, then a half-band FIR decimator brings the sum back. |
-| Effects | Distortion (soft, hard, fold, tube, bitcrush; Global or Per Voice) → Compressor → Chorus → Phaser → EQ (low shelf, peak, high shelf) → Delay (sync, ping-pong, filtered feedback) → Reverb (8-line FDN). Each has an enable switch (with a click-free fade) and a mix. |
-| Voices | Poly (1–32 voices, oldest-note stealing), Mono, Legato; glide (legato-only or always); pitch-bend range; velocity sensitivity; transpose, master tune, pitch offset; sustain pedal (CC64), mod wheel (CC1), channel/poly aftertouch, all-notes-off/all-sound-off. |
+| Effects | Distortion (soft, hard, sine fold, tube, bitcrush, linear fold, downsample; Global or Per Voice; optional low/band/high-pass filter before or after) → Compressor → Chorus → Phaser → EQ (low shelf or resonant high-pass, peak or notch, high shelf or resonant low-pass; shelf resonance) → Delay (sync, ping-pong, filtered feedback) → Reverb (8-line FDN). Each has an enable switch (with a click-free fade) and a mix. |
+| Voices | Poly (1–32 voices), Mono, Legato; voice priority (Newest, Oldest, Highest, Lowest, Round Robin: which notes are protected from stealing, and which held note mono plays); glide (legato-only or always) with a slope and optional per-octave scaling; pitch-bend range; velocity sensitivity; transpose, master tune, pitch offset; sustain pedal (CC64), mod wheel (CC1), channel/poly aftertouch, all-notes-off/all-sound-off. |
 
 Real-time behaviour: all memory is allocated in `prepareToPlay`; `processBlock` takes no locks
 and never allocates (UI notes, such as the proposal audition, reach the audio thread through a lock-free FIFO).
@@ -416,4 +416,8 @@ presets/          Example presets
 - An oscillator routed to "Both Filters" in series mode reaches Filter 2 twice (directly and through
   Filter 1).
 - The reverb is a simple FDN without delay modulation; the chorus has two voices per side.
+- The Stereo mod source splits only oscillator, filter and pitch destinations per channel; for
+  effect and other destinations it reads 0.
+- Slide and lift are channel-wide (CC74 and release velocity), not full per-note MPE.
+- LFO rate does not key-track, and unison detune has a fixed range.
 - Effects after the distortion (chorus, phaser, delay feedback paths, ...) are not oversampled.

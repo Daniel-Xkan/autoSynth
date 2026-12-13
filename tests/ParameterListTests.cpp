@@ -84,7 +84,7 @@ TEST_CASE ("every parameter has a valid range, default, description and unit", "
 
 TEST_CASE ("engine sections are fully represented", "[params]")
 {
-    CHECK (choices::modSources().size() == 19);
+    CHECK (choices::modSources().size() == 23);  // + Note in Octave, Stereo, Slide, Lift
     CHECK (choices::modDestinations().front() == "none");
     for (size_t i = 1; i < choices::modDestinations().size(); ++i)
     {

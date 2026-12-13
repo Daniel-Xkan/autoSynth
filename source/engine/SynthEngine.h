@@ -56,8 +56,10 @@ public:
 
 private:
     void noteOn (int note, float velocity) noexcept;
-    void noteOff (int note) noexcept;
-    void releaseVoice (Voice& v) noexcept;
+    void noteOff (int note, float releaseVelocity = 0.0f) noexcept;
+    void releaseVoice (Voice& v, float releaseVelocity = 0.0f) noexcept;
+    Voice* chooseVoice (int priority, int poly) noexcept;
+    int monoNoteForPriority (int priority) const noexcept;
     void updateControl (int n) noexcept;
     void renderChunk (float* L, float* R, int n) noexcept;
     Voice* newestVoice() noexcept;
@@ -104,7 +106,8 @@ private:
     std::atomic<uint64_t> audioEpoch { 0 };  // blocks finished by the audio thread
 
     // MIDI / performance state
-    float pitchBendTarget = 0.0f, modWheelTarget = 0.0f, aftertouchTarget = 0.0f;
+    float pitchBendTarget = 0.0f, modWheelTarget = 0.0f, aftertouchTarget = 0.0f, slideTarget = 0.0f;
+    int roundRobinNext = 0;
     bool sustainPedal = false;
     std::array<int, 128> heldStack {};  // mono note priority (last pressed wins)
     std::array<float, 128> heldVelocity {};
